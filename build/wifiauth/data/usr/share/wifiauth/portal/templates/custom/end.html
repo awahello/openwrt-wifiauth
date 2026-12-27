@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>认证结果</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f1f5f9;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+.card{width:min(92vw,380px);background:#fff;border-radius:16px;padding:26px 22px;box-shadow:0 10px 40px rgba(15,23,42,.12);text-align:center}
+h1{font-size:20px;margin:0 0 10px}
+p{font-size:14px;color:#475569;margin:0 0 14px}
+.ok{color:#16a34a}.fail{color:#dc2626}
+a{display:block;padding:12px;border-radius:10px;background:#2563eb;color:#fff;text-decoration:none}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1 id="t">认证结果</h1>
+  <p id="m"></p>
+  <a href="https://www.baidu.com">继续上网 →</a>
+</div>
+<script>
+var q = {};
+location.search.replace(/^\?/, '').split('&').forEach(function (kv) { var p = kv.split('='); if (p[0]) q[decodeURIComponent(p[0])] = decodeURIComponent((p[1] || '').replace(/\+/g, ' ')); });
+var ok = (q.res === 'success');
+document.getElementById('t').textContent = ok ? '认证成功' : '认证失败';
+document.getElementById('t').className = ok ? 'ok' : 'fail';
+document.getElementById('m').textContent = ok ? '可以上网了' : ('错误：' + (q.errmsg || '未知') + ' (' + (q.status || '') + ')');
+</script>
+</body>
+</html>

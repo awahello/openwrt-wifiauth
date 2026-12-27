@@ -1,0 +1,14 @@
+#!/bin/sh /etc/rc.common
+# /etc/init.d/wifiauth —— 启动脚本（经典 rc.common 风格，不用 procd）
+# start/stop 都交给 /usr/share/wifiauth/wifiauth.sh 处理
+
+START=95
+STOP=15
+
+SCRIPT=/usr/share/wifiauth/wifiauth.sh
+
+start()   { [ -f "$SCRIPT" ] && /bin/sh "$SCRIPT" start; }
+stop()    { [ -f "$SCRIPT" ] && /bin/sh "$SCRIPT" stop; }
+restart() { [ -f "$SCRIPT" ] && /bin/sh "$SCRIPT" restart; }
+reload()  { [ -f "$SCRIPT" ] && /bin/sh "$SCRIPT" restart; }
+boot()    { start; }

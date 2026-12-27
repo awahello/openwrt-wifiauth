@@ -1,0 +1,11 @@
+Package: wifiauth
+Version: 1.0.0-1
+Depends: nftables, uhttpd, dnsmasq
+Source: openwrt-wifiauth
+SourceName: wifiauth
+License: GPL-2.0-only
+Section: net
+Architecture: all
+Installed-Size: 60
+Description: OpenWrt iKuai-style captive portal WiFi authentication
+ (local auth page + iKuai-compatible webauth backend + iKuai cloud bind).

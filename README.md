@@ -207,3 +207,21 @@ LuCI → 服务 → WiFi 认证，分 5 块：
 插件自带了一套 iKuai 风格模板（`templates/custom/{index,password,end}.html`）。
 
 > 说明：ikuai 模式是「iKuai 兼容（本地判定）」，不是真连 爱快云 —— 微信连 WiFi/短信这些云认证需要 iKuai 云账号+设备绑定，暂未打通。
+
+---
+
+## 12. 安装包（ipk）
+
+`dist/` 里有直接能装的 ipk（`Architecture: all`，ARM / x86_64 通用）：
+
+```
+dist/wifiauth_1.0.0-1_all.ipk
+dist/luci-app-wifiauth_1.0.0-1_all.ipk
+```
+
+```sh
+opkg install wifiauth_1.0.0-1_all.ipk luci-app-wifiauth_1.0.0-1_all.ipk
+```
+
+> ipk 是 opkg 格式（OpenWrt 22.03 / 23.05 / 24.10 等）。OpenWrt 25.12+ 用 apk 的话，用 `install-on-router.sh` 直接拷文件即可（或自己用 SDK 编 apk）。
+> 装完 LuCI → 服务 → WiFi 认证（需要 luci-compat）。
