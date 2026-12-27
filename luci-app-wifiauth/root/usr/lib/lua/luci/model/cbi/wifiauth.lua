@@ -33,7 +33,7 @@ o.default = "br-lan"
 o.rmempty = false
 
 o = s:option(Value, "portal_port", translate("认证页端口"))
-o.default = "8080"
+o.default = "18080"
 o.datatype = "port"
 o.rmempty = false
 
@@ -66,26 +66,32 @@ s.addremove = false
 o = s:option(Value, "page_title", translate("页面标题"))
 o.default = "WiFi 认证"
 o.rmempty = true
+o:depends("backend", "local")
 
 o = s:option(Value, "page_contact", translate("联系方式"))
 o.placeholder = "微信:Akk_NR"
 o.rmempty = true
+o:depends("backend", "local")
 
 o = s:option(Value, "page_intro", translate("简介"))
 o.rmempty = true
+o:depends("backend", "local")
 
 o = s:option(Value, "logo", translate("LOGO 图片"))
 o.placeholder = "/img/logo.png"
 o.description = translate("把图片放到 /usr/share/wifiauth/portal/img/logo.png，这里填 /img/logo.png；也可填外网 URL")
 o.rmempty = true
+o:depends("backend", "local")
 
 o = s:option(DynamicList, "carousel", translate("轮播图"),
 	translate("最多 5 张，每张填一个地址（/img/1.jpg 或外网 URL）"))
 o.rmempty = true
+o:depends("backend", "local")
 
 o = s:option(Value, "redirect_url", translate("认证成功后跳转至"))
 o.default = "https://www.baidu.com"
 o.rmempty = true
+o:depends("backend", "local")
 
 -- ========== 认证方式 ==========
 s = m:section(TypedSection, "wifiauth", translate("认证方式"))
@@ -151,11 +157,13 @@ o = s:option(Flag, "popup_apple", translate("苹果 Portal 页面弹出"),
 	translate("关掉 = 苹果设备连上 WiFi 不自动弹认证页"))
 o.default = "1"
 o.rmempty = false
+o:depends("backend", "local")
 
 o = s:option(Flag, "popup_android", translate("安卓 Portal 页面弹出"),
 	translate("关掉 = 安卓设备连上 WiFi 不自动弹认证页"))
 o.default = "1"
 o.rmempty = false
+o:depends("backend", "local")
 
 -- ========== 爱快云绑定 ==========
 s = m:section(TypedSection, "wifiauth", translate("爱快云绑定"))
@@ -165,13 +173,16 @@ s.addremove = false
 o = s:option(Value, "cloud_gwid", translate("GWID"))
 o.rmempty = true
 o.description = translate("设备唯一标识（绑定后自动生成）")
+o:depends("backend", "ikuai")
 
 o = s:option(Value, "cloud_bind_code", translate("绑定码"))
 o.rmempty = true
 o.description = translate("爱快云 → 项目 → 添加设备 里复制的绑定码，粘这里 → 保存并应用 会自动绑定")
+o:depends("backend", "ikuai")
 
 o = s:option(Flag, "cloud_bound", translate("已绑定爱快云"))
 o.rmempty = true
+o:depends("backend", "ikuai")
 
 m.on_after_commit = function(self)
 	local pm = luci.sys.exec("uci -q get wifiauth.main.pick_bypass_mac 2>/dev/null | tr -d ' \\n'")

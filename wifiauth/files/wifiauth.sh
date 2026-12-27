@@ -179,12 +179,24 @@ wf_start() {
 
 	local iface portal_port dns_port tmo lan_ip m
 	iface="$(wf_uci lan_iface)";        [ -n "$iface" ] || iface=br-lan
-	portal_port="$(wf_uci portal_port)"; [ -n "$portal_port" ] || portal_port=8080
+	portal_port="$(wf_uci portal_port)"; [ -n "$portal_port" ] || portal_port=18080
 	dns_port="$(wf_uci dns_port)";      [ -n "$dns_port" ] || dns_port=15353
 	tmo="$(wf_uci session_timeout)";    [ -n "$tmo" ] || tmo=3600
 
 	mkdir -p "$WF_TMP"
 	wf_cleanup   # 幂等：先把旧实例清掉
+
+	# 端口占用检查（8080 这种常用端口可能被别的程序占了 → uhttpd 起不来）
+	if netstat -lnt 2>/dev/null | grep -qE "[:.]${portal_port}[[:space:]]"; then
+		wf_log "ERROR: portal_port $portal_port busy"
+		echo "wifiauth: 认证页端口 $portal_port 已被占用，请在 LuCI 里换一个（如 18080）"
+		return 1
+	fi
+	if netstat -lntu 2>/dev/null | grep -qE "[:.]${dns_port}[[:space:]]"; then
+		wf_log "ERROR: dns_port $dns_port busy"
+		echo "wifiauth: dns_port $dns_port 已被占用，请改一个（如 15353）"
+		return 1
+	fi
 
 	command -v nft >/dev/null 2>&1 || { wf_log "ERROR: nft not found"; echo "wifiauth: 找不到 nft 命令"; return 1; }
 	[ -x /usr/sbin/dnsmasq ] || { wf_log "ERROR: dnsmasq not found"; echo "wifiauth: 找不到 /usr/sbin/dnsmasq"; return 1; }
