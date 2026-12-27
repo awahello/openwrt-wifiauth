@@ -1,3 +1,0 @@
-#!/bin/sh
-[ -n "$IPKG_INSTROOT" ] || /etc/init.d/wifiauth stop 2>/dev/null
-exit 0
