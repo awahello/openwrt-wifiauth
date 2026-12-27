@@ -1,0 +1,11 @@
+{
+	"luci-app-wifiauth": {
+		"description": "Grant UCI access for luci-app-wifiauth",
+		"read": {
+			"uci": [ "wifiauth" ]
+		},
+		"write": {
+			"uci": [ "wifiauth" ]
+		}
+	}
+}

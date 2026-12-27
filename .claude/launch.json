@@ -1,0 +1,19 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "wifiauth-portal",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "ping", "-n", "100000", "127.0.0.1"],
+      "port": 8081,
+      "url": "http://localhost:8081"
+    },
+    {
+      "name": "openwrt-luci",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "ping", "-n", "100000", "127.0.0.1"],
+      "port": 8080,
+      "url": "http://localhost:8080"
+    }
+  ]
+}

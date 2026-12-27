@@ -1,0 +1,209 @@
+# openwrt-wifiauth —— 仿爱快「WiFi 认证」的 OpenWrt 插件
+
+> 目标：像爱快的「认证计费 → WiFi 认证」那样，**未认证设备只能打开认证页，认证通过才放行上网**。
+> 附带条件（用户要求）：**不能影响 OpenWrt 其它功能和网络**。
+
+```
+wifiauth/               ← 后端包（init 脚本 + 核心 shell + 认证页 CGI）
+luci-app-wifiauth/      ← LuCI 配置页（LuCI → 服务 → WiFi 认证）
+install-on-router.sh    ← 在路由器上直接装（不走 opkg）
+uninstall-on-router.sh  ← 卸干净
+```
+
+---
+
+## 1. 它干了什么（对照爱快）
+
+| 爱快 | 本插件 |
+|---|---|
+| 认证计费 → WiFi 认证 | `wifiauth` 服务（`/etc/init.d/wifiauth`） |
+| 未认证只弹认证页 | nft 劫持 DNS(53) + HTTP(80) → 本地认证页；HTTPS(443) 直接 RST；其余转发全 drop |
+| 认证方式：账号密码 | `auth_mode=password`（一个共享密码） |
+| 一键认证 | `auth_mode=click`（点一下按钮就过） |
+| 优惠券 / 上网码 | `auth_mode=voucher`（一次性卡密，用完自动从列表删） |
+| 认证有效期 | `session_timeout`（秒；0 = 永久） |
+| 免认证 MAC 白名单 | `bypass_mac`（nft bypass 集合） |
+| 认证用户列表 | `wifiauth.sh status` / `nft list set inet wifiauth auth` |
+| 认证后跳转网址 | `redirect_url` |
+
+**没做的**（爱快那些靠云/公众号的）：微信连 WiFi、手机号短信、钉钉/企业微信、优惠券计费、云平台。
+这些要外部认证服务器，本插件留的是「本地认证」这一路。
+
+## 2. 工作原理
+
+```
+客户端(未认证, MAC 不在 auth 集合)
+   │  ① DNS 查询(任意服务器:53) ──nft redirect──▶ 本机 dnsmasq 实例 (lan_ip:15353) → 任何域名都答 lan_ip
+   │  ② HTTP(任意 IP:80)       ──nft redirect──▶ 本机 uhttpd 实例 (:8080) → 404 → /cgi-bin/portal 认证页
+   │  ③ HTTPS(443)             ──nft reject──▶ RST
+   │  ④ 其它转发流量            ──nft drop──▶ 丢弃
+   ▼
+认证页（CGI）→ 输密码/卡密 → 校验通过 → nft add element inet wifiauth auth { MAC timeout 3600s }
+   ▼
+该 MAC 在 auth 集合里 → nft 规则里 `return` → 交回 fw4 原规则 → 正常上网
+   ▼
+到期后 nft 集合元素自动过期消失 → 又回到未认证
+```
+
+## 3. 为什么「不影响 OpenWrt 别的功能和网络」
+
+1. **只建自己的 nft 表 `inet wifiauth`**，绝不改 `inet fw4` 的表/规则；fw4 reload 也不会动它。
+2. 所有规则都带 `iifname "<lan_iface>"`（默认 `br-lan`）→ 只影响从 LAN 口进来的包，WAN、其它 VLAN、其它接口一点不碰。
+3. 已认证 / 白名单设备用 **`return`**（不是 accept）→ 包继续走 fw4 原本的规则，**不会绕过防火墙**。
+4. 认证页是**单独的 uhttpd 实例**（`:8080`），不碰 LuCI 的 uhttpd（80/443）；劫持 DNS 是**单独的 dnsmasq 实例**（`lan_ip:15353`），不改主 dnsmasq 配置。
+5. 不修改 `/etc/config/network`、`/etc/config/firewall`、`/etc/config/dhcp`。
+6. 优先级：nat 链 `dstnat - 10`、filter 链 `filter - 10` → 都在 fw4 的链之前跑，但只做自己的事。
+7. **stop 即恢复**：`/etc/init.d/wifiauth stop` 会 `nft delete table inet wifiauth` + 杀掉两个独立进程 → 网络立刻回到没装过的样子。
+8. 默认 `enabled=0`：装完不启用，什么都不做。
+9. `uninstall-on-router.sh` 把文件全删干净，不留残余。
+
+## 4. 安装
+
+### 方法 A：直接拷（最快，不用 SDK）
+
+```sh
+# 电脑上（把整个目录 scp 到路由器 /tmp）
+scp -r openwrt-wifiauth root@192.168.1.1:/tmp/
+
+# 路由器上
+ssh root@192.168.1.1 'sh /tmp/openwrt-wifiauth/install-on-router.sh'
+```
+
+然后 **LuCI → 服务 → WiFi 认证**：勾「启用」、设「认证密码」、保存并应用。
+（或命令行：`uci set wifiauth.main.enabled=1; uci set wifiauth.main.password='你的密码'; uci commit wifiauth; /etc/init.d/wifiauth restart`）
+
+### 方法 B：编译 ipk（有 OpenWrt SDK 的话）
+
+```sh
+# 把 wifiauth/ 和 luci-app-wifiauth/ 拷进 SDK 的 package/ 目录
+cp -r wifiauth luci-app-wifiauth  $SDK/package/
+cd $SDK && make defconfig && make package/wifiauth/compile V=s && make package/luci-app-wifiauth/compile V=s
+# 产物在 $SDK/bin/packages/<arch>/base/ 或 .../luci/
+opkg install wifiauth_*.ipk luci-app-wifiauth_*.ipk
+```
+
+依赖：`nftables`、`uhttpd`、`dnsmasq`（OpenWrt 默认都有）、`luci-compat`（LuCI 用）。
+
+## 5. 配置项（`/etc/config/wifiauth`）
+
+| 项 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | 0 | 总开关 |
+| `lan_iface` | br-lan | 只对这个接口进来的客户端生效 |
+| `portal_port` | 8080 | 认证页端口（单独 uhttpd 实例） |
+| `dns_port` | 15353 | 劫持 DNS 的端口（单独 dnsmasq 实例，只监听 lan_ip） |
+| `session_timeout` | 3600 | 认证有效期（秒）；0 = 永久 |
+| `auth_mode` | password | `password` / `click` / `voucher` |
+| `password` | （空） | password 方式的密码 |
+| `vouchers` | 列表 | voucher 方式的卡密（一次性） |
+| `bypass_mac` | 列表 | 免认证 MAC |
+| `redirect_url` | https://www.baidu.com | 认证成功后页面跳转 |
+
+## 6. 验证 / 排错
+
+```sh
+/etc/init.d/wifiauth status         # 或 wifiauth.sh status
+nft list table inet wifiauth        # 看规则
+cat /tmp/wifiauth/wifiauth.log      # 日志
+nft list set inet wifiauth auth     # 已认证的 MAC + 剩余时间
+netstat -lntup | grep -E '8080|15353'   # 两个独立实例在听
+```
+
+- 手机连 WiFi → 应自动弹出认证页（或浏览器打开任意 http 网址会跳过来）。
+- 认证成功 → 立刻能上网；`nft list set inet wifiauth auth` 里能看到你的 MAC。
+- 想退出认证：认证成功页上的「退出登录」，或 `wifiauth.sh` 没有 logout 子命令 → 用
+  `nft delete element inet wifiauth auth '{ AA:BB:CC:DD:EE:FF }'`。
+
+**排错**
+- 认证页打不开：看 `netstat -lntup | grep 8080`；看 `/tmp/wifiauth/wifiauth.log`。
+- 弹不出自动认证页：安卓/iOS 的联网检测走的是 http，会被 302 到认证页；如果系统用 HTTPS 检测会失败但仍会提示"需登录"。
+- 想换端口：改 `portal_port` / `dns_port` 后 restart。
+- 没装 `luci-compat`（24.10 之后）→ LuCI 页面看不到，但 CLI/uci 照常能用。
+
+## 7. 已知限制
+
+- 只支持 **fw4（nftables）** 的 OpenWrt（22.03+）。21.02 及更早是 iptables，不适用。
+- 按 **接口**（br-lan）生效，不是按 SSID。多 SSID 要按 SSID 认证，需要把 SSID 分到不同网桥/VLAN 再改 `lan_iface`。
+- 不做微信连 WiFi / 短信认证（要外部认证服务器，见 openNDS 的 FAS 方案）。
+- 认证状态存在 nft 集合里，**路由器重启后清空**（要重新认证）。
+- 未认证客户端 IPv6 也会被 drop（`iifname` + `drop` 不分 v4/v6）。
+
+## 8. 卸载
+
+```sh
+ssh root@192.168.1.1 'sh /tmp/openwrt-wifiauth/uninstall-on-router.sh'
+```
+（stop 已删 nft 表；脚本再删文件 + 禁用服务）
+
+---
+
+## 9. 自定义认证页
+
+### 方式 A（推荐）：放一个 `custom.html` 模板
+
+```sh
+cp /usr/share/wifiauth/portal/custom.html.example /usr/share/wifiauth/portal/custom.html
+# 然后编辑 custom.html，随便改 HTML/CSS
+```
+
+只要 `/usr/share/wifiauth/portal/custom.html` 存在且非空，CGI 就渲染它（不再用自带默认页）；删掉就回默认页。
+模板里可用的占位符（CGI 会替换）：
+
+| 占位符 | 含义 |
+|---|---|
+| `{{TITLE}}` | 标题（`uci wifiauth.main.page_title`，LuCI「认证页标题」） |
+| `{{MAC}}` / `{{IP}}` | 客户端 MAC / IP |
+| `{{MSG}}` | 提示条 HTML（认证成功/失败/已退出…，可能为空） |
+| `{{FORM}}` | 认证表单 HTML（未认证时：输入框+按钮；已认证时为空） |
+| `{{AUTHED}}` | 已认证块（提示 + 继续上网 + 退出登录；未认证时为空） |
+| `{{REMAIN}}` | 剩余有效期文字，如「有效期还剩 59m59s」 |
+| `{{REDIRECT}}` | 认证后跳转网址（`redirect_url`） |
+| `{{MODE}}` | 认证方式：password / click / voucher |
+| `{{STATE}}` | guest（未认证）/ authed（已认证） |
+
+**硬性要求**：表单必须 `method="post" action="/cgi-bin/portal"`；密码/卡密输入框 `name="pass"`；
+退出登录链接 `/cgi-bin/portal?action=logout`。
+
+### 方式 B：直接改默认页
+
+- 默认认证页 HTML 在 `/usr/share/wifiauth/portal/cgi-bin/portal` 的 heredoc 里（搜索 `<div class="card">`）
+- 0 秒跳转页：`/usr/share/wifiauth/portal/index.html`（只是 meta refresh 到 `/cgi-bin/portal`）
+- 标题用 `uci wifiauth.main.page_title`（LuCI → WiFi 认证 → 认证页标题）
+
+---
+
+## 10. LuCI 后台（仿爱快「认证模板 / 配置认证页」）
+
+LuCI → 服务 → WiFi 认证，分 5 块：
+
+| 区块 | 选项 |
+|---|---|
+| 基本设置 | enabled、lan_iface、portal_port、dns_port、session_timeout（秒） |
+| 认证页外观 | page_title、page_contact（联系方式）、page_intro（简介）、logo、carousel（轮播图，最多5张）、redirect_url |
+| 认证方式 | auth_mode（固定密码 / 一键认证 / 卡密）、password、vouchers |
+| 免认证设置 | bypass_mac、allow_ip（公网 IP 白名单）、allow_domain（HTTP 域名白名单）、allow_domain_https（HTTPS 域名白名单） |
+| 终端展示设置 | popup_apple（苹果 Portal 弹页）、popup_android（安卓 Portal 弹页） |
+
+说明：
+- **logo / carousel**：填地址（图片放 `/usr/share/wifiauth/portal/img/`，填 `/img/logo.png`；或填外网 URL）。
+- **allow_ip**：直接进 nft 的 `allow_ip` 集合 → 未认证访问这些 IP：nat 不重定向、forward 不 drop → 直接放行。
+- **allow_domain / allow_domain_https**：服务 start 时用 nslookup 解析成 IP 塞进 `allow_ip` 集合（重启服务刷新）。
+- **popup_apple=0** → 把 captive.apple.com 等系统检测域名加进 allow_ip（设备拿到正常响应就不弹页）；**popup_android=0** → connectivitycheck.gstatic.com 等。
+- 没做的：无流量超时（idle timeout）、图片上传控件（用地址代替）、微信连 WiFi / 短信 / 钉钉等云认证。
+
+---
+
+## 11. 认证后端切换：`backend` = local | ikuai
+
+`uci set wifiauth.main.backend=local|ikuai`（LuCI → WiFi 认证 → 认证后端）
+
+| backend | 行为 |
+|---|---|
+| **local**（默认） | 插件自己模拟：插件自带认证页（默认页 / custom.html 模板），`POST /cgi-bin/portal`（pass=…），密码 / 一键 / 卡密 |
+| **ikuai** | iKuai 兼容后端：未认证 302 到 `/templates/custom/index.html?timestamp=&gwid=&user_ip=&mac=&router_ver=&firmware=`；认证走 `/Action/webauth-up?type=…`（3 固定密码 md5(密码+ip+mac) / md5(密码+"nullnull")、7/14 一键、11 试用、2 优惠券 username、1 账号密码）；结果 302 `/templates/custom/end.html?res=success|fail&status=…&errmsg=…&timestamp=…` |
+
+**ikuai 模式**就是给「爱快云下发的认证模板」用的：把爱快云后台配好的模板（`webauth.zip` 解出来的 `templates/custom/*.html`）
+放进 `/usr/share/wifiauth/portal/templates/custom/`（index.html / password.html / end.html …），页面和 URL 约定跟 iKuai 路由器一模一样。
+插件自带了一套 iKuai 风格模板（`templates/custom/{index,password,end}.html`）。
+
+> 说明：ikuai 模式是「iKuai 兼容（本地判定）」，不是真连 爱快云 —— 微信连 WiFi/短信这些云认证需要 iKuai 云账号+设备绑定，暂未打通。
