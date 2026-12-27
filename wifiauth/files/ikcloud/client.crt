@@ -1,0 +1,72 @@
+Certificate:
+    Data:
+        Version: 3 (0x2)
+        Serial Number: 2 (0x2)
+    Signature Algorithm: sha256WithRSAEncryption
+        Issuer: C=CN, ST=beijing, L=bj, O=ikuai, OU=ik, CN=*.ikuai8.com
+        Validity
+            Not Before: Aug 22 09:52:29 2019 GMT
+            Not After : Aug 19 09:52:29 2029 GMT
+        Subject: C=CN, ST=beijing, O=ikuai, OU=ikclient, CN=*.ikuai8.com
+        Subject Public Key Info:
+            Public Key Algorithm: rsaEncryption
+                Public-Key: (1024 bit)
+                Modulus:
+                    00:ee:90:43:48:da:3e:77:10:23:4d:54:b9:95:47:
+                    4b:00:31:74:51:7b:55:9d:0c:f2:98:2e:00:e3:1c:
+                    56:03:fc:56:97:d5:23:5c:f5:12:32:42:4f:b0:de:
+                    24:1c:73:10:d7:a1:ca:6d:34:23:f1:10:f7:ad:34:
+                    a2:1f:3d:b7:76:9a:4a:03:51:cc:e5:5b:e9:ee:c2:
+                    d2:0e:23:11:4c:b6:ff:cb:41:8f:1d:85:ac:5d:58:
+                    ce:07:24:ce:de:8f:22:af:13:7e:5e:10:a5:4c:e0:
+                    0b:d5:03:a4:9d:79:e5:bb:e2:5e:1e:7b:43:da:d1:
+                    e5:c0:0a:0e:cf:b5:5a:a2:17
+                Exponent: 65537 (0x10001)
+        X509v3 extensions:
+            X509v3 Basic Constraints: 
+                CA:FALSE
+            Netscape Comment: 
+                OpenSSL Generated Certificate
+            X509v3 Subject Key Identifier: 
+                71:9A:96:1A:11:92:1D:83:F7:C2:EE:17:1C:D1:DE:DF:BA:D9:8F:92
+            X509v3 Authority Key Identifier: 
+                DirName:/C=CN/ST=beijing/L=bj/O=ikuai/OU=ik/CN=*.ikuai8.com
+                serial:FB:BD:09:09:DE:43:08:9B
+
+    Signature Algorithm: sha256WithRSAEncryption
+         38:ac:b9:fd:1f:b5:65:08:c9:3a:d8:69:df:e3:b3:56:46:1c:
+         47:4b:8e:07:09:12:57:aa:da:34:67:dd:32:cf:f7:45:b7:a3:
+         5e:37:11:c2:ed:26:f6:a9:b9:c8:ac:52:e5:c2:e0:38:1c:25:
+         81:2c:da:81:38:e4:d4:27:c3:7c:90:dc:b1:39:8a:f7:59:ba:
+         0b:1b:f6:76:07:b4:5c:01:9c:68:d3:52:51:08:d9:3d:f5:1c:
+         08:7d:64:1f:6d:85:0e:3a:1c:73:35:8d:52:8d:c1:9d:ad:92:
+         75:2f:5c:13:1a:9c:42:16:8e:52:53:36:6c:9f:af:9e:dc:56:
+         37:09:a6:43:1c:b7:30:d0:34:65:b9:a4:a0:6c:e6:b5:7e:23:
+         43:9f:00:92:01:58:d9:e7:7d:33:30:3e:c0:7f:8e:66:72:d8:
+         5c:11:b6:d5:0e:39:24:d3:4f:79:d5:37:b2:f8:13:75:ea:f1:
+         20:66:34:cb:e7:eb:12:cc:e0:35:3e:fb:c9:e8:c7:86:5d:33:
+         9d:55:d1:f0:1a:89:2c:93:ba:6f:e4:79:fb:f8:35:3a:41:a8:
+         f8:94:7f:55:a5:bf:0d:27:04:5e:31:fa:74:72:cf:af:8c:3f:
+         08:e5:f9:ed:c3:cb:fe:a8:f7:67:83:0a:8f:43:cd:22:bb:7d:
+         bc:0d:b7:c2
+-----BEGIN CERTIFICATE-----
+MIIDiDCCAnCgAwIBAgIBAjANBgkqhkiG9w0BAQsFADBgMQswCQYDVQQGEwJDTjEQ
+MA4GA1UECAwHYmVpamluZzELMAkGA1UEBwwCYmoxDjAMBgNVBAoMBWlrdWFpMQsw
+CQYDVQQLDAJpazEVMBMGA1UEAwwMKi5pa3VhaTguY29tMB4XDTE5MDgyMjA5NTIy
+OVoXDTI5MDgxOTA5NTIyOVowWTELMAkGA1UEBhMCQ04xEDAOBgNVBAgMB2JlaWpp
+bmcxDjAMBgNVBAoMBWlrdWFpMREwDwYDVQQLDAhpa2NsaWVudDEVMBMGA1UEAwwM
+Ki5pa3VhaTguY29tMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDukENI2j53
+ECNNVLmVR0sAMXRRe1WdDPKYLgDjHFYD/FaX1SNc9RIyQk+w3iQccxDXocptNCPx
+EPetNKIfPbd2mkoDUczlW+nuwtIOIxFMtv/LQY8dhaxdWM4HJM7ejyKvE35eEKVM
+4AvVA6SdeeW74l4ee0Pa0eXACg7PtVqiFwIDAQABo4HXMIHUMAkGA1UdEwQCMAAw
+LAYJYIZIAYb4QgENBB8WHU9wZW5TU0wgR2VuZXJhdGVkIENlcnRpZmljYXRlMB0G
+A1UdDgQWBBRxmpYaEZIdg/fC7hcc0d7futmPkjB6BgNVHSMEczBxoWSkYjBgMQsw
+CQYDVQQGEwJDTjEQMA4GA1UECAwHYmVpamluZzELMAkGA1UEBwwCYmoxDjAMBgNV
+BAoMBWlrdWFpMQswCQYDVQQLDAJpazEVMBMGA1UEAwwMKi5pa3VhaTguY29tggkA
++70JCd5DCJswDQYJKoZIhvcNAQELBQADggEBADisuf0ftWUIyTrYad/js1ZGHEdL
+jgcJEleq2jRn3TLP90W3o143EcLtJvapucisUuXC4DgcJYEs2oE45NQnw3yQ3LE5
+ivdZugsb9nYHtFwBnGjTUlEI2T31HAh9ZB9thQ46HHM1jVKNwZ2tknUvXBManEIW
+jlJTNmyfr57cVjcJpkMctzDQNGW5pKBs5rV+I0OfAJIBWNnnfTMwPsB/jmZy2FwR
+ttUOOSTTT3nVN7L4E3Xq8SBmNMvn6xLM4DU++8nox4ZdM51V0fAaiSyTum/kefv4
+NTpBqPiUf1Wlvw0nBF4x+nRyz6+MPwjl+e3Dy/6o92eDCo9DzSK7fbwNt8I=
+-----END CERTIFICATE-----

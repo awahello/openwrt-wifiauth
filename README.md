@@ -226,6 +226,19 @@ LuCI → 服务 → WiFi 认证。页面按「认证模式」自动切换显示�
 > 说明：ikuai 模式目前是「爱快云设备绑定 + iKuai 认证模板协议（本地判定）」——
 > 微信连 WiFi / 短信这类**云端判定**还没接通，模板里的固定密码 / 一键 / 试用由插件本地兼容判定。
 
+**爱快云「在线」保活（rclink）**：`backend=ikuai` 且 `cloud_bound=1` 时，`wifiauth.sh start` 会在后台起
+`ikrclink.lua`（`/usr/share/wifiauth/ikrclink.lua`），让 爱快云 → 设备列表 显示**在线**：
+
+1. 用爱快客户端证书（`/usr/share/wifiauth/ikcloud/client.crt` + `client.key`）HTTPS POST
+   `https://as1.ikuai8.com:9443/routers/rc/<gwid>` → 拿 `token / rc_host / rc_port / rc_keepalive_intvl`；
+2. TCP 连 `rc_host:rc_port`，发 `auth_req`（msgtype=3，protobuf `AuthReq{gwid, token, keepalive_intvl}`）→ 收 `auth_resp`（code=0 成功）；
+3. 每 `keepalive_intvl`（30s）发 `keepalive`（msgtype=1，"ping"）→ 收 `pong`（msgtype=2）；
+4. 断了/失败自动重连（重新向 AS 要 token，失败退避 20s）。
+
+依赖：`curl`（向 AS 发请求）、`lua`（luci-compat 带的 lua5.1）、`nixio`（luci-lib-nixio）。
+日志：`/tmp/wifiauth/ikrclink.log`；LuCI「绑定状态」里会多一行「云连接：在线 / 未连接」。
+（`backend=local` 或没绑定时不会起这个进程；`/etc/init.d/wifiauth stop` 会把它一起停掉。）
+
 **为什么 LuCI 用 `commit_handler` 而不是 `on_after_commit`**（给改代码的人）：
 - 新版 LuCI（25.12）的 uci 是 rpcd 会话暂存（ubus），命令行 `uci` 看不到表单刚提交的值 → 统一走 `luci.model.uci`（`self.uci`）。
 - CBI 跑完 `on_after_commit` 后会再 parse 一遍表单，把表单里的旧 `bypass_mac` / `allow_ip` 写回去 →

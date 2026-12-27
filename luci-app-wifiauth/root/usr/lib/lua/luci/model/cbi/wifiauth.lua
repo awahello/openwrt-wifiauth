@@ -18,6 +18,18 @@ local function uci_get(opt)
 	return v or ""
 end
 
+-- 爱快云 rclink 保活进程（ikrclink.lua）在不在跑 → 爱快云「在线」状态
+local function rclink_alive()
+	local f = io.open("/tmp/wifiauth/ikrclink.pid", "r")
+	if not f then return false end
+	local pid = (f:read("*l") or ""):gsub("%D", ""); f:close()
+	if pid == "" then return false end
+	local cf = io.open("/proc/" .. pid .. "/cmdline", "r")
+	if not cf then return false end
+	local cmd = cf:read("*a") or ""; cf:close()
+	return cmd:find("ikrclink", 1, true) ~= nil
+end
+
 -- 当前 LAN 设备列表（DHCP 租约 + ARP）: { {ip=, mac=, name=}, ... }
 local function get_devices()
 	local list = {}
@@ -170,8 +182,12 @@ o.rawhtml = true
 o.value = function()
 	local gwid = uci_get("cloud_gwid"):gsub("[^%w]", "")
 	if uci_get("cloud_bound") == "1" then
+		local link = rclink_alive()
+			and '<span class="wf-tag wf-tag-ok">在线</span> <span class="wf-dim">云连接保活中（rclink）</span>'
+			or '<span class="wf-tag wf-tag-warn">未连接</span> <span class="wf-dim">保存并应用 / 重启 wifiauth 后自动连（需要 curl）</span>'
 		return '<span class="wf-tag wf-tag-ok">✅ 已绑定爱快云</span>'
 			.. (gwid ~= "" and ('<div class="wf-dim">GWID：' .. gwid .. '</div>') or "")
+			.. '<div class="wf-dim">云连接：' .. link .. '</div>'
 	end
 	return '<span class="wf-tag wf-tag-warn">未绑定</span> <span class="wf-dim">把爱快云「添加设备」里的绑定码填到下面「绑定码」→ 保存并应用</span>'
 end

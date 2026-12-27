@@ -12,7 +12,7 @@ define Package/wifiauth
   SECTION:=net
   CATEGORY:=Network
   TITLE:=iKuai-like captive portal WiFi authentication (nftables)
-  DEPENDS:=+nftables +uhttpd +dnsmasq
+  DEPENDS:=+nftables +uhttpd +dnsmasq +curl
   PKGARCH:=all
 endef
 
@@ -38,6 +38,10 @@ define Package/wifiauth/install
 	$(INSTALL_DATA) ./files/wifiauth.sh $(1)/usr/share/wifiauth/wifiauth.sh
 	$(INSTALL_BIN) ./files/ikcloud.sh $(1)/usr/share/wifiauth/ikcloud.sh
 	$(INSTALL_BIN) ./files/wf_devices.sh $(1)/usr/share/wifiauth/wf_devices.sh
+	$(INSTALL_BIN) ./files/ikrclink.lua $(1)/usr/share/wifiauth/ikrclink.lua
+	$(INSTALL_DIR) $(1)/usr/share/wifiauth/ikcloud
+	$(INSTALL_DATA) ./files/ikcloud/client.crt $(1)/usr/share/wifiauth/ikcloud/client.crt
+	$(INSTALL_DATA) ./files/ikcloud/client.key $(1)/usr/share/wifiauth/ikcloud/client.key
 	$(INSTALL_DATA) ./files/portal/index.html $(1)/usr/share/wifiauth/portal/index.html
 	$(INSTALL_DATA) ./files/portal/custom.html.example $(1)/usr/share/wifiauth/portal/custom.html.example
 	$(INSTALL_DIR) $(1)/usr/share/wifiauth/portal/templates/custom

@@ -20,6 +20,7 @@ WF_DIR=/usr/share/wifiauth
 WF_TMP=/tmp/wifiauth
 WF_PID_UHTTPD="$WF_TMP/uhttpd.pid"
 WF_PID_DNS="$WF_TMP/dnsmasq.pid"
+WF_PID_RC="$WF_TMP/ikrclink.pid"
 WF_LOG="$WF_TMP/wifiauth.log"
 
 # ---- 小工具 ----
@@ -132,11 +133,12 @@ wf_kill_pidfile() {
 	rm -f "$f"
 }
 
-# 清掉自己的所有东西（nft 表 + 两个进程 + 临时文件）
+# 清掉自己的所有东西（nft 表 + 两个进程 + 爱快云保活进程 + 临时文件）
 wf_cleanup() {
 	nft delete table inet wifiauth 2>/dev/null
 	wf_kill_pidfile "$WF_PID_UHTTPD" uhttpd
 	wf_kill_pidfile "$WF_PID_DNS" dnsmasq
+	wf_kill_pidfile "$WF_PID_RC" ikrclink
 	rm -f "$WF_TMP/rules.nft" "$WF_TMP/dnsmasq.conf" "$WF_TMP/state"
 }
 
@@ -239,6 +241,17 @@ EOF
 	start-stop-daemon -S -q -b -m -p "$WF_PID_UHTTPD" -x /usr/sbin/uhttpd -- \
 		-f -p "0.0.0.0:$portal_port" -h "$WF_DIR/portal" -x /cgi-bin -E /cgi-bin/portal \
 		-D -S -t 20 -T 20 -k 20 -n 8 -N 64 2>/dev/null
+
+	# 5) 爱快云 rclink 保活：只有 认证模式=爱快云认证(ikuai) 且 已绑定爱快云 才起
+	#    （让 爱快云 → 设备列表 显示「在线」；需要 lua(nixio) + curl + 客户端证书）
+	if [ "$(wf_uci backend)" = "ikuai" ] && [ "$(wf_uci cloud_bound)" = "1" ] && [ -n "$(wf_uci cloud_gwid)" ]; then
+		if [ -x /usr/bin/lua ] && [ -f "$WF_DIR/ikrclink.lua" ] && command -v curl >/dev/null 2>&1; then
+			start-stop-daemon -S -q -b -m -p "$WF_PID_RC" -x /usr/bin/lua -- "$WF_DIR/ikrclink.lua" 2>/dev/null
+			wf_log "rclink started"
+		else
+			wf_log "rclink skipped (need lua + curl + $WF_DIR/ikrclink.lua)"
+		fi
+	fi
 
 	echo "$lan_ip $iface $portal_port $dns_port $tmo" > "$WF_TMP/state"
 	wf_log "started iface=$iface ip=$lan_ip portal=$portal_port dns=$dns_port ttl=$tmo"
