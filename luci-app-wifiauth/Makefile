@@ -4,7 +4,7 @@ PKG_NAME:=luci-app-wifiauth
 PKG_VERSION:=1.0.0
 PKG_RELEASE:=1
 
-PKG_LICENSE:=GPL-2.0-only
+PKG_LICENSE:=PolyForm-Noncommercial-1.0.0
 
 include $(INCLUDE_DIR)/package.mk
 

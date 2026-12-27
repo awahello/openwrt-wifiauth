@@ -248,3 +248,7 @@ opkg install wifiauth_1.0.0-1_all.ipk luci-app-wifiauth_1.0.0-1_all.ipk
 
 > ipk 是 opkg 的 tar.gz 格式（OpenWrt 23.05 / 24.10 等，官方同款）。OpenWrt 25.12+ 用 apk 的话，用 `install-on-router.sh` 直接拷文件即可（或自己用 SDK 编 apk）。
 > 装完 LuCI → 服务 → WiFi 认证（需要 luci-compat）。
+
+## 13. 许可
+
+本项目采用 [PolyForm Noncommercial License 1.0.0](./LICENSE)（非商业许可，**禁止商用**）：仅限个人学习、研究等非商业用途；商业授权请联系作者。
