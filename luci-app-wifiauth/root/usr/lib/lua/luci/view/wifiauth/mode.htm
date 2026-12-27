@@ -1,0 +1,103 @@
+<%#
+  view/wifiauth/mode.htm —— 「认证模式」按模式显示/隐藏设置（由 _wf_mode 这个 DummyValue 输出，不存 uci）
+  ----------------------------------------------------------------------------
+  · backend=local ：只显示本地模拟相关（认证页外观 / 认证方式 / 终端展示）
+  · backend=ikuai ：只显示爱快云认证相关（绑定状态 / GWID / 绑定码 / 认证方式说明 / 认证模板）
+  · 基本设置 / 认证模式 / 免认证设置：两种模式都显示
+  · 本地模拟下 auth_mode=password 显示密码；auth_mode=voucher 显示卡密列表
+
+  为什么不用 CBI 的 depends：depends 会把不匹配的 .cbi-value 从 DOM 里删掉 → 保存时这些字段不提交 →
+  rmempty 的字段会被 uci 删掉 → 切一次模式丢一堆配置。这里改成给行加 wf-off class 隐藏（行还在 DOM 里，值照常提交）。
+-%>
+<%
+	local local_opts = {
+		"page_title", "page_contact", "page_intro", "logo", "carousel", "redirect_url",
+		"auth_mode", "password", "vouchers", "popup_apple", "popup_android"
+	}
+	local cloud_opts = { "_cloud_status", "cloud_gwid", "cloud_bind_code", "_cloud_note", "_cloud_tpl" }
+	-- 初始 CSS：先把「非当前模式」的行藏掉，避免页面加载时闪一下另一套设置（JS 接手后会把这段 CSS 删掉）
+	local hide = (self.wf_backend == "ikuai") and local_opts or cloud_opts
+%>
+<style id="wf-mode-css"><% for _, n in ipairs(hide) do %>#cbi-wifiauth-main-<%=n%>,<% end %>#wf-mode-css-end{display:none}</style>
+<style>
+/* 被隐藏的 .cbi-value / .cbi-section（整块没内容时连标题一起藏） */
+#cbi-wifiauth .wf-off { display: none !important; }
+/* 爱快云认证说明里的标签 / 文字 */
+.wf-tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid currentColor; }
+.wf-tag-ok { color: var(--success-color-medium, #16a34a); }
+.wf-tag-warn { color: var(--warn-color-medium, #d97706); }
+.wf-dim { opacity: .72; font-size: 12px; }
+.wf-note { line-height: 1.7; font-size: 13px; }
+.wf-note ol { margin: 4px 0 6px 18px; padding: 0; }
+.wf-note li { margin: 2px 0; }
+.wf-note code { font-size: 12px; padding: 0 4px; border-radius: 4px; background: var(--background-color-low, #f1f5f9); }
+</style>
+<script>
+(function () {
+	'use strict';
+	// 本地模拟模式显示的行（option 名 → 行 id = cbi-wifiauth-main-<option>）
+	var LOCAL = ['page_title', 'page_contact', 'page_intro', 'logo', 'carousel', 'redirect_url',
+		'auth_mode', 'password', 'vouchers', 'popup_apple', 'popup_android'];
+	// 爱快云认证模式显示的行
+	var CLOUD = ['_cloud_status', 'cloud_gwid', 'cloud_bind_code', '_cloud_note', '_cloud_tpl'];
+	// 本地模拟里按「认证方式」再分的行
+	var ONLY_PASSWORD = ['password'];
+	var ONLY_VOUCHER = ['vouchers'];
+
+	function row(name) { return document.getElementById('cbi-wifiauth-main-' + name); }
+
+	// 取当前表单里某选项的值：25.12 是原生 <select name="cbid.wifiauth.main.xxx">，
+	// 23.05/24.10 的 cbi-dropdown 里是隐藏 input（name 一样）→ 两种都按 name 找
+	function fieldValue(name) {
+		var els = document.querySelectorAll('input[name="cbid.wifiauth.main.' + name + '"], select[name="cbid.wifiauth.main.' + name + '"]');
+		for (var i = 0; i < els.length; i++) {
+			if (els[i].type !== 'checkbox' && els[i].value) return els[i].value;
+		}
+		return '';
+	}
+
+	function setOff(name, off) {
+		var el = row(name);
+		if (el) el.classList.toggle('wf-off', !!off);
+	}
+
+	function apply() {
+		// 初始 CSS 只用第一帧，JS 接手后删掉（否则切模式后行会被旧 CSS 一直藏住）
+		var initCss = document.getElementById('wf-mode-css');
+		if (initCss) initCss.parentNode.removeChild(initCss);
+
+		var isLocal = fieldValue('backend') !== 'ikuai';
+		var am = fieldValue('auth_mode') || 'password';
+		var i;
+		for (i = 0; i < LOCAL.length; i++) setOff(LOCAL[i], !isLocal);
+		for (i = 0; i < CLOUD.length; i++) setOff(CLOUD[i], isLocal);
+		for (i = 0; i < ONLY_PASSWORD.length; i++) setOff(ONLY_PASSWORD[i], !(isLocal && am === 'password'));
+		for (i = 0; i < ONLY_VOUCHER.length; i++) setOff(ONLY_VOUCHER[i], !(isLocal && am === 'voucher'));
+
+		// 整块 section：里面所有 .cbi-value 都被藏了 → 连标题一起藏
+		var secs = document.querySelectorAll('#cbi-wifiauth .cbi-section');
+		for (i = 0; i < secs.length; i++) {
+			var rows = secs[i].querySelectorAll('.cbi-value');
+			if (!rows.length) continue;
+			var anyVisible = false;
+			for (var j = 0; j < rows.length; j++) {
+				if (!rows[j].classList.contains('wf-off')) { anyVisible = true; break; }
+			}
+			secs[i].classList.toggle('wf-off', !anyVisible);
+		}
+	}
+
+	window.wf_mode_apply = apply;
+
+	// Select 控件（cbi-dropdown）选完会冒泡 cbi-dropdown-change；普通控件冒泡 change / input
+	document.addEventListener('cbi-dropdown-change', apply);
+	document.addEventListener('change', apply);
+	document.addEventListener('input', apply);
+	if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply);
+	else apply();
+	window.addEventListener('load', apply);
+	setTimeout(apply, 0);
+	setTimeout(apply, 120);
+	setTimeout(apply, 400);
+})();
+</script>

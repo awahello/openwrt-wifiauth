@@ -38,11 +38,15 @@ else
 fi
 
 echo "[2/4] 拷贝 LuCI 页面（Lua 版，需要 luci-compat）..."
-mkdir -p /usr/lib/lua/luci/controller /usr/lib/lua/luci/model/cbi /usr/share/rpcd/acl.d
+mkdir -p /usr/lib/lua/luci/controller /usr/lib/lua/luci/model/cbi /usr/lib/lua/luci/view/wifiauth /usr/share/rpcd/acl.d
 cp "$SRC/luci-app-wifiauth/root/usr/lib/lua/luci/controller/wifiauth.lua"    /usr/lib/lua/luci/controller/wifiauth.lua
 cp "$SRC/luci-app-wifiauth/root/usr/lib/lua/luci/model/cbi/wifiauth.lua"     /usr/lib/lua/luci/model/cbi/wifiauth.lua
+cp "$SRC/luci-app-wifiauth/root/usr/lib/lua/luci/view/wifiauth/picker.htm"   /usr/lib/lua/luci/view/wifiauth/picker.htm
+cp "$SRC/luci-app-wifiauth/root/usr/lib/lua/luci/view/wifiauth/mode.htm"     /usr/lib/lua/luci/view/wifiauth/mode.htm
 cp "$SRC/luci-app-wifiauth/root/usr/share/rpcd/acl.d/luci-app-wifiauth.json" /usr/share/rpcd/acl.d/luci-app-wifiauth.json
-chmod 0644 /usr/lib/lua/luci/controller/wifiauth.lua /usr/lib/lua/luci/model/cbi/wifiauth.lua /usr/share/rpcd/acl.d/luci-app-wifiauth.json
+chmod 0644 /usr/lib/lua/luci/controller/wifiauth.lua /usr/lib/lua/luci/model/cbi/wifiauth.lua \
+	/usr/lib/lua/luci/view/wifiauth/picker.htm /usr/lib/lua/luci/view/wifiauth/mode.htm \
+	/usr/share/rpcd/acl.d/luci-app-wifiauth.json
 
 echo "[3/4] 清 LuCI 缓存..."
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache 2>/dev/null

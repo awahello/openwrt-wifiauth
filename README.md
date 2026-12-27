@@ -34,7 +34,7 @@ uninstall-on-router.sh  ← 卸干净
 ```
 客户端(未认证, MAC 不在 auth 集合)
    │  ① DNS 查询(任意服务器:53) ──nft redirect──▶ 本机 dnsmasq 实例 (lan_ip:15353) → 任何域名都答 lan_ip
-   │  ② HTTP(任意 IP:80)       ──nft redirect──▶ 本机 uhttpd 实例 (:8080) → 404 → /cgi-bin/portal 认证页
+   │  ② HTTP(任意 IP:80)       ──nft redirect──▶ 本机 uhttpd 实例 (:18080) → 404 → /cgi-bin/portal 认证页
    │  ③ HTTPS(443)             ──nft reject──▶ RST
    │  ④ 其它转发流量            ──nft drop──▶ 丢弃
    ▼
@@ -50,7 +50,7 @@ uninstall-on-router.sh  ← 卸干净
 1. **只建自己的 nft 表 `inet wifiauth`**，绝不改 `inet fw4` 的表/规则；fw4 reload 也不会动它。
 2. 所有规则都带 `iifname "<lan_iface>"`（默认 `br-lan`）→ 只影响从 LAN 口进来的包，WAN、其它 VLAN、其它接口一点不碰。
 3. 已认证 / 白名单设备用 **`return`**（不是 accept）→ 包继续走 fw4 原本的规则，**不会绕过防火墙**。
-4. 认证页是**单独的 uhttpd 实例**（`:8080`），不碰 LuCI 的 uhttpd（80/443）；劫持 DNS 是**单独的 dnsmasq 实例**（`lan_ip:15353`），不改主 dnsmasq 配置。
+4. 认证页是**单独的 uhttpd 实例**（`:18080`），不碰 LuCI 的 uhttpd（80/443）；劫持 DNS 是**单独的 dnsmasq 实例**（`lan_ip:15353`），不改主 dnsmasq 配置。
 5. 不修改 `/etc/config/network`、`/etc/config/firewall`、`/etc/config/dhcp`。
 6. 优先级：nat 链 `dstnat - 10`、filter 链 `filter - 10` → 都在 fw4 的链之前跑，但只做自己的事。
 7. **stop 即恢复**：`/etc/init.d/wifiauth stop` 会 `nft delete table inet wifiauth` + 杀掉两个独立进程 → 网络立刻回到没装过的样子。
@@ -90,14 +90,20 @@ opkg install wifiauth_*.ipk luci-app-wifiauth_*.ipk
 |---|---|---|
 | `enabled` | 0 | 总开关 |
 | `lan_iface` | br-lan | 只对这个接口进来的客户端生效 |
-| `portal_port` | 8080 | 认证页端口（单独 uhttpd 实例） |
+| `portal_port` | 18080 | 认证页端口（单独 uhttpd 实例；被占用了 start 会报错） |
 | `dns_port` | 15353 | 劫持 DNS 的端口（单独 dnsmasq 实例，只监听 lan_ip） |
 | `session_timeout` | 3600 | 认证有效期（秒）；0 = 永久 |
-| `auth_mode` | password | `password` / `click` / `voucher` |
-| `password` | （空） | password 方式的密码 |
-| `vouchers` | 列表 | voucher 方式的卡密（一次性） |
-| `bypass_mac` | 列表 | 免认证 MAC |
-| `redirect_url` | https://www.baidu.com | 认证成功后页面跳转 |
+| `backend` | local | 认证模式：`local` 本地模拟 / `ikuai` 爱快云认证 |
+| `auth_mode` | password | （本地模拟）`password` / `click` / `voucher` |
+| `password` | （空） | （本地模拟）password 方式的密码 |
+| `vouchers` | 列表 | （本地模拟）voucher 方式的卡密（一次性） |
+| `page_title` / `page_contact` / `page_intro` / `logo` / `carousel` | — | （本地模拟）认证页外观 |
+| `redirect_url` | https://www.baidu.com | （本地模拟）认证成功后页面跳转 |
+| `popup_apple` / `popup_android` | 1 | （本地模拟）连上 WiFi 是否自动弹认证页 |
+| `cloud_gwid` | （空） | （爱快云认证）设备 GWID，绑定时自动生成 |
+| `cloud_bound` | 0 | （爱快云认证）是否已绑定爱快云 |
+| `bypass_mac` | 列表 | 免认证 MAC（两种模式通用） |
+| `allow_ip` / `allow_domain` / `allow_domain_https` | 列表 | 免认证 IP / 域名白名单（两种模式通用） |
 
 ## 6. 验证 / 排错
 
@@ -106,7 +112,7 @@ opkg install wifiauth_*.ipk luci-app-wifiauth_*.ipk
 nft list table inet wifiauth        # 看规则
 cat /tmp/wifiauth/wifiauth.log      # 日志
 nft list set inet wifiauth auth     # 已认证的 MAC + 剩余时间
-netstat -lntup | grep -E '8080|15353'   # 两个独立实例在听
+netstat -lntup | grep -E '18080|15353'   # 两个独立实例在听
 ```
 
 - 手机连 WiFi → 应自动弹出认证页（或浏览器打开任意 http 网址会跳过来）。
@@ -115,7 +121,7 @@ netstat -lntup | grep -E '8080|15353'   # 两个独立实例在听
   `nft delete element inet wifiauth auth '{ AA:BB:CC:DD:EE:FF }'`。
 
 **排错**
-- 认证页打不开：看 `netstat -lntup | grep 8080`；看 `/tmp/wifiauth/wifiauth.log`。
+- 认证页打不开：看 `netstat -lntup | grep 18080`；看 `/tmp/wifiauth/wifiauth.log`。
 - 弹不出自动认证页：安卓/iOS 的联网检测走的是 http，会被 302 到认证页；如果系统用 HTTPS 检测会失败但仍会提示"需登录"。
 - 想换端口：改 `portal_port` / `dns_port` 后 restart。
 - 没装 `luci-compat`（24.10 之后）→ LuCI 页面看不到，但 CLI/uci 照常能用。
@@ -172,19 +178,27 @@ cp /usr/share/wifiauth/portal/custom.html.example /usr/share/wifiauth/portal/cus
 
 ---
 
-## 10. LuCI 后台（仿爱快「认证模板 / 配置认证页」）
+## 10. LuCI 后台（认证模式 + 按模式显示设置）
 
-LuCI → 服务 → WiFi 认证，分 5 块：
+LuCI → 服务 → WiFi 认证。页面按「认证模式」自动切换显示：
 
-| 区块 | 选项 |
-|---|---|
-| 基本设置 | enabled、lan_iface、portal_port、dns_port、session_timeout（秒） |
-| 认证页外观 | page_title、page_contact（联系方式）、page_intro（简介）、logo、carousel（轮播图，最多5张）、redirect_url |
-| 认证方式 | auth_mode（固定密码 / 一键认证 / 卡密）、password、vouchers |
-| 免认证设置 | bypass_mac、allow_ip（公网 IP 白名单）、allow_domain（HTTP 域名白名单）、allow_domain_https（HTTPS 域名白名单） |
-| 终端展示设置 | popup_apple（苹果 Portal 弹页）、popup_android（安卓 Portal 弹页） |
+| 区块 | 什么时候显示 | 选项 |
+|---|---|---|
+| 基本设置 | 两种模式都显示 | enabled、lan_iface（自动列网卡）、portal_port、dns_port、session_timeout |
+| 认证模式 | 两种模式都显示 | `backend`：本地模拟 / 爱快云认证 |
+| 本地模拟 · 认证页外观 | 仅本地模拟 | page_title、page_contact、page_intro、logo、carousel（轮播图，最多 5 张）、redirect_url |
+| 本地模拟 · 认证方式 | 仅本地模拟 | auth_mode（固定密码 / 一键认证 / 卡密）；选固定密码 → 认证密码；选卡密 → 卡密列表 |
+| 本地模拟 · 终端展示 | 仅本地模拟 | popup_apple、popup_android（关掉 = 该设备连上 WiFi 不自动弹认证页） |
+| 爱快云认证 | 仅爱快云认证 | 绑定状态、GWID、绑定码、认证方式说明（去爱快云后台设）、认证模板状态 |
+| 免认证设置 | 两种模式都显示 | 选择设备加入免认证（弹窗多选）、bypass_mac、allow_ip、allow_domain、allow_domain_https |
+
+**「选择设备加入免认证」**：点「选择设备…」→ 弹出当前 LAN 设备列表（DHCP 租约 + ARP，IP / MAC / 名字）→
+搜索、勾选（可多选）、全选 / 清空 → 确定 → 保存并应用：自动把它的 MAC 加进 `bypass_mac`、IP 加进 `allow_ip`
+（已经存在的不会重复加）。已经在免认证列表里的设备会带「已免认证」标记。
 
 说明：
+- **切模式不丢配置**：显隐是按 class 隐藏（行还在表单里，值照常提交），没用 CBI 的 `depends`
+  （`depends` 会把行从 DOM 删掉 → 保存时字段不提交 → `rmempty` 的字段被 uci 删掉）。
 - **logo / carousel**：填地址（图片放 `/usr/share/wifiauth/portal/img/`，填 `/img/logo.png`；或填外网 URL）。
 - **allow_ip**：直接进 nft 的 `allow_ip` 集合 → 未认证访问这些 IP：nat 不重定向、forward 不 drop → 直接放行。
 - **allow_domain / allow_domain_https**：服务 start 时用 nslookup 解析成 IP 塞进 `allow_ip` 集合（重启服务刷新）。
@@ -193,20 +207,29 @@ LuCI → 服务 → WiFi 认证，分 5 块：
 
 ---
 
-## 11. 认证后端切换：`backend` = local | ikuai
+## 11. 认证模式：`backend` = local（本地模拟）| ikuai（爱快云认证）
 
-`uci set wifiauth.main.backend=local|ikuai`（LuCI → WiFi 认证 → 认证后端）
+`uci set wifiauth.main.backend=local|ikuai`（LuCI → WiFi 认证 → 认证模式）
 
-| backend | 行为 |
-|---|---|
-| **local**（默认） | 插件自己模拟：插件自带认证页（默认页 / custom.html 模板），`POST /cgi-bin/portal`（pass=…），密码 / 一键 / 卡密 |
-| **ikuai** | iKuai 兼容后端：未认证 302 到 `/templates/custom/index.html?timestamp=&gwid=&user_ip=&mac=&router_ver=&firmware=`；认证走 `/Action/webauth-up?type=…`（3 固定密码 md5(密码+ip+mac) / md5(密码+"nullnull")、7/14 一键、11 试用、2 优惠券 username、1 账号密码）；结果 302 `/templates/custom/end.html?res=success|fail&status=…&errmsg=…&timestamp=…` |
+| backend | 行为 | LuCI 里显示 |
+|---|---|---|
+| **local**（默认） | 插件自己模拟：插件自带认证页（默认页 / custom.html 模板），`POST /cgi-bin/portal`（pass=…），密码 / 一键 / 卡密 | 本地模拟的 3 块（外观 / 认证方式 / 终端展示） |
+| **ikuai** | 爱快云认证：iKuai 兼容后端，未认证 302 到 `/templates/custom/index.html?timestamp=&gwid=&user_ip=&mac=&router_ver=&firmware=`；认证走 `/Action/webauth-up?type=…`（3 固定密码 md5(密码+ip+mac) / md5(密码+"nullnull")、7/14 一键、11 试用、2 优惠券 username、1 账号密码）；结果 302 `/templates/custom/end.html?res=success|fail&status=…&errmsg=…&timestamp=…` | 只显示爱快云认证（绑定状态 / GWID / 绑定码 / 认证方式说明 / 认证模板） |
 
-**ikuai 模式**就是给「爱快云下发的认证模板」用的：把爱快云后台配好的模板（`webauth.zip` 解出来的 `templates/custom/*.html`）
-放进 `/usr/share/wifiauth/portal/templates/custom/`（index.html / password.html / end.html …），页面和 URL 约定跟 iKuai 路由器一模一样。
-插件自带了一套 iKuai 风格模板（`templates/custom/{index,password,end}.html`）。
+**爱快云认证（ikuai）**：
+- 认证方式**不在插件里设** —— 去爱快云后台 → WiFi 认证 里设（微信连 WiFi / 手机号短信 / 一键 / 账号密码…）。
+- 插件里只做两件事：**绑定**（爱快云「添加设备」的绑定码 → 保存并应用 → 调 `ikcloud.sh bind` → `cloud_bound=1`）
+  和**用云端下发的认证模板渲染认证页**（`webauth.zip` 解出来的 `templates/custom/*.html` 放进
+  `/usr/share/wifiauth/portal/templates/custom/`；插件自带一套 iKuai 风格模板 `{index,password,end}.html`）。
+- 安全：`password` 没设（空）时，type=3 / type=1 一律判定失败（不会让 md5(""+ip+mac) 这种算得出来的值直接过）。
 
-> 说明：ikuai 模式是「iKuai 兼容（本地判定）」，不是真连 爱快云 —— 微信连 WiFi/短信这些云认证需要 iKuai 云账号+设备绑定，暂未打通。
+> 说明：ikuai 模式目前是「爱快云设备绑定 + iKuai 认证模板协议（本地判定）」——
+> 微信连 WiFi / 短信这类**云端判定**还没接通，模板里的固定密码 / 一键 / 试用由插件本地兼容判定。
+
+**为什么 LuCI 用 `commit_handler` 而不是 `on_after_commit`**（给改代码的人）：
+- 新版 LuCI（25.12）的 uci 是 rpcd 会话暂存（ubus），命令行 `uci` 看不到表单刚提交的值 → 统一走 `luci.model.uci`（`self.uci`）。
+- CBI 跑完 `on_after_commit` 后会再 parse 一遍表单，把表单里的旧 `bypass_mac` / `allow_ip` 写回去 →
+  所以在 `commit_handler`（re-parse 之后）里做合并，才是最终值。
 
 ---
 

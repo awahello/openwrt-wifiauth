@@ -62,14 +62,19 @@ case "$backend:$uri" in
 			3)
 				ik_pw="$(qarg password)"
 				ik_cfg="$(wf_uci password)"
-				ik_p1="$(printf '%s%s%s' "$ik_cfg" "$ip" "$mac" | md5sum | cut -d' ' -f1)"
-				ik_p2="$(printf '%snullnull' "$ik_cfg" | md5sum | cut -d' ' -f1)"
-				if [ -n "$ik_pw" ] && { [ "$ik_pw" = "$ik_p1" ] || [ "$ik_pw" = "$ik_p2" ]; }; then
-					ik_ok=1; ik_status=10000; ik_msg="认证成功"
+				# 安全：没设密码（ik_cfg 为空）时一律不放行，别让 md5(""+ip+mac) 这种算得出来的值直接过
+				if [ -n "$ik_cfg" ] && [ -n "$ik_pw" ]; then
+					ik_p1="$(printf '%s%s%s' "$ik_cfg" "$ip" "$mac" | md5sum | cut -d' ' -f1)"
+					ik_p2="$(printf '%snullnull' "$ik_cfg" | md5sum | cut -d' ' -f1)"
+					if [ "$ik_pw" = "$ik_p1" ] || [ "$ik_pw" = "$ik_p2" ]; then
+						ik_ok=1; ik_status=10000; ik_msg="认证成功"
+					fi
 				fi ;;
 			1)
 				ik_pw="$(urldecode "$(qarg password)")"
-				if [ -n "$ik_pw" ] && [ "$ik_pw" = "$(wf_uci password)" ]; then
+				ik_cfg="$(wf_uci password)"
+				# 安全：没设密码（ik_cfg 为空）时一律不放行
+				if [ -n "$ik_cfg" ] && [ -n "$ik_pw" ] && [ "$ik_pw" = "$ik_cfg" ]; then
 					ik_ok=1; ik_status=10000; ik_msg="认证成功"
 				else
 					ik_status=10004; ik_msg="账号或密码错误"

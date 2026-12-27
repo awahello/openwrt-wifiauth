@@ -29,6 +29,9 @@ define Package/luci-app-wifiauth/install
 	$(INSTALL_DATA) ./root/usr/lib/lua/luci/controller/wifiauth.lua $(1)/usr/lib/lua/luci/controller/wifiauth.lua
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/model/cbi
 	$(INSTALL_DATA) ./root/usr/lib/lua/luci/model/cbi/wifiauth.lua $(1)/usr/lib/lua/luci/model/cbi/wifiauth.lua
+	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/view/wifiauth
+	$(INSTALL_DATA) ./root/usr/lib/lua/luci/view/wifiauth/picker.htm $(1)/usr/lib/lua/luci/view/wifiauth/picker.htm
+	$(INSTALL_DATA) ./root/usr/lib/lua/luci/view/wifiauth/mode.htm $(1)/usr/lib/lua/luci/view/wifiauth/mode.htm
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
 	$(INSTALL_DATA) ./root/usr/share/rpcd/acl.d/luci-app-wifiauth.json $(1)/usr/share/rpcd/acl.d/luci-app-wifiauth.json
 endef

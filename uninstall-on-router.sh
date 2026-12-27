@@ -11,6 +11,7 @@ rm -f /etc/config/wifiauth
 rm -rf /usr/share/wifiauth
 rm -f /usr/lib/lua/luci/controller/wifiauth.lua
 rm -f /usr/lib/lua/luci/model/cbi/wifiauth.lua
+rm -rf /usr/lib/lua/luci/view/wifiauth
 rm -f /usr/share/rpcd/acl.d/luci-app-wifiauth.json
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache 2>/dev/null
 rm -rf /tmp/wifiauth

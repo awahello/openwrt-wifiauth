@@ -1,0 +1,244 @@
+<%#
+  view/wifiauth/picker.htm —— 「选择设备加入免认证」弹窗多选控件
+  ----------------------------------------------------------------------------
+  用法：model/cbi/wifiauth.lua 里 pick_devices 选项：
+          o.template = "wifiauth/picker"
+          o.devices  = { {ip=, mac=, name=}, ... }      -- 当前 LAN 设备（wf_devices.sh）
+          o.bypassed = { [mac]=true, ... }              -- 已经在 bypass_mac 里的（打「已免认证」标记）
+  提交：隐藏 input（name = cbid.wifiauth.main.pick_devices）的值 = 选中的 MAC，空格分隔。
+        保存并应用后由 commit_handler 写进 bypass_mac / allow_ip（pick_devices 不存 uci）。
+  说明：点「选择设备…」才弹出列表（可搜索、可多选、全选/清空）；弹窗挂到 body 下，不依赖任何外部库。
+-%>
+<%+cbi/valueheader%>
+<%
+	local devs = self.devices or {}
+	local bypassed = self.bypassed or {}
+	local cur = tostring(self:cfgvalue(section) or "")
+	local cur_set = {}
+	for mac in cur:gmatch("%x%x:%x%x:%x%x:%x%x:%x%x:%x%x") do
+		cur_set[mac:lower()] = true
+	end
+%>
+<style>
+/* ---- 设备多选弹窗（wf- 前缀，不影响 LuCI 其它样式） ---- */
+.wf-picker-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.wf-picker-count { font-size: 12px; opacity: .75; }
+.wf-picker-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.wf-picker-chips:empty { display: none; }
+.wf-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
+	background: var(--background-color-low, #f1f5f9); border: 1px solid var(--border-color-medium, #cbd5e1); font-size: 12px; }
+.wf-chip button { border: 0; background: none; color: inherit; cursor: pointer; font-size: 15px; line-height: 1; padding: 0 2px; }
+.wf-picker-mask { display: none; position: fixed; inset: 0; z-index: 99999; background: rgba(0, 0, 0, .55);
+	align-items: center; justify-content: center; padding: 14px; box-sizing: border-box; }
+.wf-picker-mask.open { display: flex; }
+.wf-picker-dialog { width: min(600px, 96vw); max-height: 88vh; display: flex; flex-direction: column; overflow: hidden;
+	background: var(--background-color-high, #fff); color: var(--text-color-high, #111);
+	border: 1px solid var(--border-color-medium, #cbd5e1); border-radius: 12px; box-shadow: 0 24px 64px rgba(0, 0, 0, .45); font-size: 14px; }
+.wf-picker-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px;
+	border-bottom: 1px solid var(--border-color-low, #e2e8f0); font-weight: 600; }
+.wf-picker-x { border: 0; background: none; color: inherit; font-size: 22px; line-height: 1; cursor: pointer; padding: 0 4px; }
+.wf-picker-search { padding: 10px 14px 6px; }
+.wf-picker-search input { width: 100%; box-sizing: border-box; padding: 8px 10px; font-size: 14px;
+	border: 1px solid var(--border-color-medium, #cbd5e1); border-radius: 8px;
+	background: var(--background-color-high, #fff); color: inherit; }
+.wf-picker-list { flex: 1 1 auto; min-height: 90px; overflow: auto; padding: 4px 8px 8px; }
+.wf-picker-item { display: flex; align-items: center; gap: 8px; padding: 8px 6px; border-radius: 8px; cursor: pointer; user-select: none; }
+.wf-picker-item:hover { background: var(--background-color-low, #f1f5f9); }
+.wf-picker-item input[type=checkbox] { width: 16px; height: 16px; margin: 0; flex: 0 0 auto; }
+.wf-picker-ip { min-width: 112px; font-variant-numeric: tabular-nums; }
+.wf-picker-mac { font-family: monospace; font-size: 12px; opacity: .8; }
+.wf-picker-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-picker-tag { flex: 0 0 auto; font-size: 11px; padding: 0 6px; border-radius: 999px;
+	border: 1px solid var(--success-color-medium, #16a34a); color: var(--success-color-medium, #16a34a); }
+.wf-picker-empty { padding: 18px 10px; text-align: center; opacity: .7; }
+.wf-picker-foot { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border-color-low, #e2e8f0); }
+.wf-picker-spacer { flex: 1 1 auto; }
+@media (max-width: 480px) {
+	.wf-picker-item { flex-wrap: wrap; }
+	.wf-picker-ip { min-width: 0; }
+	.wf-picker-name { flex-basis: 100%; padding-left: 24px; }
+}
+</style>
+
+<div class="wf-picker" id="wf-picker">
+	<div class="wf-picker-bar">
+		<button type="button" class="btn cbi-button cbi-button-action" id="wf-picker-open">选择设备…</button>
+		<span class="wf-picker-count" id="wf-picker-count"></span>
+	</div>
+	<div class="wf-picker-chips" id="wf-picker-chips"></div>
+	<input type="hidden" id="wf-picker-value" name="<%=cbid%>" value="<%=pcdata(cur)%>" />
+</div>
+
+<div class="wf-picker-mask" id="wf-picker-mask" aria-hidden="true">
+	<div class="wf-picker-dialog" role="dialog" aria-modal="true" aria-labelledby="wf-picker-title">
+		<div class="wf-picker-head">
+			<span id="wf-picker-title">选择设备加入免认证（可多选）</span>
+			<button type="button" class="wf-picker-x" id="wf-picker-x" aria-label="关闭">×</button>
+		</div>
+		<div class="wf-picker-search">
+			<input type="search" id="wf-picker-q" placeholder="搜索 IP / MAC / 设备名…" autocomplete="off" />
+		</div>
+		<div class="wf-picker-list" id="wf-picker-list">
+<%
+	for _, d in ipairs(devs) do
+		local mac = tostring(d.mac):lower()
+		local isb = bypassed[mac] or cur_set[mac]
+%>
+			<label class="wf-picker-item" data-search="<%=pcdata((tostring(d.ip) .. ' ' .. mac .. ' ' .. tostring(d.name)):lower())%>">
+				<input type="checkbox" value="<%=pcdata(mac)%>" data-ip="<%=pcdata(d.ip)%>" data-name="<%=pcdata(d.name)%>"<%=ifattr(isb, "data-bypassed", "1")%> />
+				<span class="wf-picker-ip"><%=pcdata(d.ip)%></span>
+				<span class="wf-picker-mac"><%=pcdata(mac)%></span>
+				<span class="wf-picker-name"><%=pcdata(tostring(d.name) ~= "" and d.name or "（未知设备）")%></span>
+<% if isb then %>
+				<span class="wf-picker-tag">已免认证</span>
+<% end %>
+			</label>
+<% end %>
+<% if #devs == 0 then %>
+			<div class="wf-picker-empty">没发现 LAN 设备：等设备连上 WiFi（有 DHCP 租约 / ARP 记录）后再点开选。</div>
+<% end %>
+		</div>
+		<div class="wf-picker-foot">
+			<button type="button" class="btn cbi-button" id="wf-picker-all">全选</button>
+			<button type="button" class="btn cbi-button" id="wf-picker-none">清空</button>
+			<span class="wf-picker-spacer"></span>
+			<button type="button" class="btn cbi-button" id="wf-picker-cancel">取消</button>
+			<button type="button" class="btn cbi-button cbi-button-apply" id="wf-picker-ok">确定</button>
+		</div>
+	</div>
+</div>
+
+<script>
+(function () {
+	'use strict';
+	var input = document.getElementById('wf-picker-value');
+	var mask = document.getElementById('wf-picker-mask');
+	var list = document.getElementById('wf-picker-list');
+	var chips = document.getElementById('wf-picker-chips');
+	var countEl = document.getElementById('wf-picker-count');
+	var q = document.getElementById('wf-picker-q');
+	var btnOpen = document.getElementById('wf-picker-open');
+	var btnOk = document.getElementById('wf-picker-ok');
+	var btnCancel = document.getElementById('wf-picker-cancel');
+	var btnAll = document.getElementById('wf-picker-all');
+	var btnNone = document.getElementById('wf-picker-none');
+	var btnX = document.getElementById('wf-picker-x');
+	if (!input || !mask || !list) return;
+
+	// 弹窗挂到 body 下：不被表单/主题容器裁剪，也不受祖先元素 transform 影响
+	if (mask.parentNode !== document.body) document.body.appendChild(mask);
+
+	var MAC_RE = /[0-9a-f]{2}(?::[0-9a-f]{2}){5}/g;
+	var selected = {}; // mac -> {ip, name}
+
+	function boxes() { return list.querySelectorAll('input[type=checkbox]'); }
+	function findBox(mac) {
+		var all = boxes();
+		for (var i = 0; i < all.length; i++) if (all[i].value.toLowerCase() === mac) return all[i];
+		return null;
+	}
+	function parseValue() {
+		selected = {};
+		var s = String(input.value || '').toLowerCase(), m;
+		MAC_RE.lastIndex = 0;
+		while ((m = MAC_RE.exec(s))) {
+			var b = findBox(m[0]);
+			selected[m[0]] = b ? { ip: b.getAttribute('data-ip') || '', name: b.getAttribute('data-name') || '' } : { ip: '', name: '' };
+		}
+	}
+	function syncBoxes() {
+		var all = boxes();
+		for (var i = 0; i < all.length; i++) all[i].checked = !!selected[all[i].value.toLowerCase()];
+	}
+	function renderChips() {
+		var keys = Object.keys(selected);
+		while (chips.firstChild) chips.removeChild(chips.firstChild);
+		keys.forEach(function (mac) {
+			var d = selected[mac];
+			var chip = document.createElement('span');
+			chip.className = 'wf-chip';
+			var t = document.createElement('span');
+			t.textContent = (d.name ? d.name + ' · ' : '') + (d.ip || mac);
+			var x = document.createElement('button');
+			x.type = 'button';
+			x.title = '移除';
+			x.setAttribute('aria-label', '移除 ' + mac);
+			x.textContent = '×';
+			x.addEventListener('click', function () {
+				delete selected[mac];
+				syncBoxes();
+				renderChips();
+			});
+			chip.appendChild(t);
+			chip.appendChild(x);
+			chips.appendChild(chip);
+		});
+		if (countEl) countEl.textContent = keys.length ? ('已选 ' + keys.length + ' 台，保存并应用后生效') : '还没选设备';
+	}
+	function filter() {
+		var kw = String((q && q.value) || '').trim().toLowerCase();
+		var items = list.querySelectorAll('.wf-picker-item');
+		for (var i = 0; i < items.length; i++) {
+			items[i].style.display = (!kw || items[i].getAttribute('data-search').indexOf(kw) >= 0) ? '' : 'none';
+		}
+	}
+	function openDlg() {
+		parseValue();
+		syncBoxes();
+		if (q) q.value = '';
+		filter();
+		mask.classList.add('open');
+		mask.setAttribute('aria-hidden', 'false');
+		if (q) setTimeout(function () { q.focus(); }, 30);
+	}
+	function closeDlg() {
+		mask.classList.remove('open');
+		mask.setAttribute('aria-hidden', 'true');
+	}
+
+	if (btnOpen) btnOpen.addEventListener('click', openDlg);
+	if (btnX) btnX.addEventListener('click', closeDlg);
+	if (btnCancel) btnCancel.addEventListener('click', closeDlg);
+	mask.addEventListener('click', function (ev) { if (ev.target === mask) closeDlg(); });
+	document.addEventListener('keydown', function (ev) {
+		if (ev.key === 'Escape' && mask.classList.contains('open')) closeDlg();
+	});
+	if (q) {
+		q.addEventListener('input', filter);
+		q.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') ev.preventDefault(); });
+	}
+	list.addEventListener('change', function (ev) {
+		var t = ev.target;
+		if (!t || t.type !== 'checkbox') return;
+		var mac = t.value.toLowerCase();
+		if (t.checked) selected[mac] = { ip: t.getAttribute('data-ip') || '', name: t.getAttribute('data-name') || '' };
+		else delete selected[mac];
+	});
+	if (btnAll) btnAll.addEventListener('click', function () {
+		var items = list.querySelectorAll('.wf-picker-item');
+		for (var i = 0; i < items.length; i++) {
+			if (items[i].style.display === 'none') continue;
+			var cb = items[i].querySelector('input[type=checkbox]');
+			if (cb && !cb.checked) { cb.checked = true; selected[cb.value.toLowerCase()] = { ip: cb.getAttribute('data-ip') || '', name: cb.getAttribute('data-name') || '' }; }
+		}
+	});
+	if (btnNone) btnNone.addEventListener('click', function () {
+		var items = list.querySelectorAll('.wf-picker-item');
+		for (var i = 0; i < items.length; i++) {
+			if (items[i].style.display === 'none') continue;
+			var cb = items[i].querySelector('input[type=checkbox]');
+			if (cb && cb.checked) { cb.checked = false; delete selected[cb.value.toLowerCase()]; }
+		}
+	});
+	if (btnOk) btnOk.addEventListener('click', function () {
+		input.value = Object.keys(selected).join(' ');
+		renderChips();
+		closeDlg();
+	});
+
+	parseValue();
+	syncBoxes();
+	renderChips();
+})();
+</script>
+<%+cbi/valuefooter%>
