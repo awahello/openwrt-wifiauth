@@ -28,8 +28,15 @@ o = s:option(Flag, "enabled", translate("启用"))
 o.default = "0"
 o.rmempty = false
 
-o = s:option(Value, "lan_iface", translate("LAN 接口"))
+local ifaces = {}
+for n in luci.sys.exec("ls /sys/class/net 2>/dev/null"):gmatch("%S+") do
+	if n ~= "lo" then ifaces[#ifaces + 1] = n end
+end
+
+o = s:option(ListValue, "lan_iface", translate("LAN 接口（自动列出当前网卡）"))
 o.default = "br-lan"
+for _, n in ipairs(ifaces) do o:value(n) end
+if #ifaces == 0 then o:value("br-lan") end
 o.rmempty = false
 
 o = s:option(Value, "portal_port", translate("认证页端口"))
@@ -126,19 +133,10 @@ o = s:option(DynamicList, "allow_ip", translate("公网 IP 白名单"),
 
 local devs = get_devices()
 
-o = s:option(ListValue, "pick_bypass_mac", translate("选择设备加入免认证"),
-	translate("从当前 LAN 设备里点选 → 保存并应用 → 自动加入上面的「免认证 MAC」"))
-o:value("", translate("-- 不选 --"))
+o = s:option(MultiValue, "pick_devices", translate("选择设备加入免认证（可多选）"),
+	translate("勾选当前 LAN 设备 → 保存并应用 → 自动把它的 MAC 加进「免认证 MAC」、IP 加进「公网 IP 白名单」"))
 for _, d in ipairs(devs) do
 	o:value(d.mac, d.ip .. "  " .. d.mac .. "  " .. d.name)
-end
-o.rmempty = true
-
-o = s:option(ListValue, "pick_allow_ip", translate("选择设备加入 IP 白名单"),
-	translate("从当前 LAN 设备里点选 → 保存并应用 → 自动加入上面的「公网 IP 白名单」"))
-o:value("", translate("-- 不选 --"))
-for _, d in ipairs(devs) do
-	o:value(d.ip, d.ip .. "  " .. d.mac .. "  " .. d.name)
 end
 o.rmempty = true
 
@@ -185,13 +183,17 @@ o.rmempty = true
 o:depends("backend", "ikuai")
 
 m.on_after_commit = function(self)
-	local pm = luci.sys.exec("uci -q get wifiauth.main.pick_bypass_mac 2>/dev/null | tr -d ' \\n'")
-	if pm and pm:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then
-		luci.sys.call("uci -q add_list wifiauth.main.bypass_mac='" .. pm .. "'; uci -q delete wifiauth.main.pick_bypass_mac; uci commit wifiauth")
-	end
-	local pi = luci.sys.exec("uci -q get wifiauth.main.pick_allow_ip 2>/dev/null | tr -d ' \\n'")
-	if pi and pi:match("^%d+%.%d+%.%d+%.%d+$") then
-		luci.sys.call("uci -q add_list wifiauth.main.allow_ip='" .. pi .. "'; uci -q delete wifiauth.main.pick_allow_ip; uci commit wifiauth")
+	local picks = luci.sys.exec("uci -q get wifiauth.main.pick_devices 2>/dev/null | tr -d '\\n'")
+	if picks and picks ~= "" then
+		for mac in picks:gmatch("%x%x:%x%x:%x%x:%x%x:%x%x:%x%x") do
+			luci.sys.call("uci -q add_list wifiauth.main.bypass_mac='" .. mac .. "'")
+			local ip = luci.sys.exec("/usr/share/wifiauth/wf_devices.sh 2>/dev/null | awk '$2==\"" .. mac .. "\" {print $1; exit}'")
+			ip = ip and ip:gsub("%s+", "") or ""
+			if ip:match("^%d+%.%d+%.%d+%.%d+$") then
+				luci.sys.call("uci -q add_list wifiauth.main.allow_ip='" .. ip .. "'")
+			end
+		end
+		luci.sys.call("uci -q delete wifiauth.main.pick_devices; uci commit wifiauth")
 	end
 	luci.sys.call("/etc/init.d/wifiauth restart >/dev/null 2>&1")
 	local code = luci.sys.exec("uci -q get wifiauth.main.cloud_bind_code 2>/dev/null | tr -d ' \\n'")
