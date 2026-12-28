@@ -22,6 +22,223 @@
 local nixio = require("nixio")
 local jsonc = require("luci.jsonc")
 
+-- ===== 纯 Lua AES-256-CBC / SHA1 / EVP_BytesToKey（解/加密云端 ctrl 消息用） =====
+local bit = require("nixio").bit
+-- nixio.bit 的 lshift/bnot 是 52 位宽且 lshift 大移位会溢出 Lua double → 这里用纯算术做 32 位运算
+local _band, _bxor = bit.band, bit.bxor
+local M32 = 4294967296
+local function band(a, b) return _band(a % M32, b % M32) end
+local function bor(a, b) return (M32 - 1) - _band((M32 - 1) - a % M32, (M32 - 1) - b % M32) end
+local function bxor(a, b) return _bxor(a % M32, b % M32) end
+local function bnot(a) return (M32 - 1) - (a % M32) end
+local function lshift(a, n)
+	n = n % 32
+	if n == 0 then return a % M32 end
+	return ((a % M32) % (2 ^ (32 - n))) * (2 ^ n)
+end
+local function rshift(a, n) return math.floor((a % M32) / (2 ^ (n % 32))) end
+local sbyte, srep, ssub, schar, sformat = string.byte, string.rep, string.sub, string.char, string.format
+local concat = table.concat
+
+local function be32(x)
+	x = x % 4294967296
+	return schar(math.floor(x / 16777216) % 256, math.floor(x / 65536) % 256, math.floor(x / 256) % 256, x % 256)
+end
+
+-- ---------- SHA1 ----------
+local function sha1(msg)
+	local h0, h1, h2, h3, h4 = 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0
+	local ml = #msg
+	msg = msg .. "\128"
+	while #msg % 64 ~= 56 do msg = msg .. "\0" end
+	local bits = ml * 8
+	msg = msg .. be32(math.floor(bits / 4294967296)) .. be32(bits % 4294967296)
+	for i = 1, #msg, 64 do
+		local w = {}
+		for j = 0, 15 do
+			local a, b, c, d = sbyte(msg, i + j * 4, i + j * 4 + 3)
+			w[j] = ((a * 256 + b) * 256 + c) * 256 + d
+		end
+		for j = 16, 79 do
+			local wx = bxor(bxor(w[j - 3], w[j - 8]), bxor(w[j - 14], w[j - 16]))
+			w[j] = bor(lshift(wx, 1), rshift(wx, 31))
+		end
+		local a, b, c, d, e = h0, h1, h2, h3, h4
+		for j = 0, 79 do
+			local f, k
+			if j < 20 then f = bor(band(b, c), band(bnot(b), d)); k = 0x5A827999
+			elseif j < 40 then f = bxor(bxor(b, c), d); k = 0x6ED9EBA1
+			elseif j < 60 then f = bor(bor(band(b, c), band(b, d)), band(c, d)); k = 0x8F1BBCDC
+			else f = bxor(bxor(b, c), d); k = 0xCA62C1D6 end
+			local t = (bor(lshift(a, 5), rshift(a, 27)) + f + e + k + w[j]) % 4294967296
+			e = d; d = c; c = bor(lshift(b, 30), rshift(b, 2)); b = a; a = t
+		end
+		h0 = (h0 + a) % 4294967296; h1 = (h1 + b) % 4294967296; h2 = (h2 + c) % 4294967296
+		h3 = (h3 + d) % 4294967296; h4 = (h4 + e) % 4294967296
+	end
+	return be32(h0) .. be32(h1) .. be32(h2) .. be32(h3) .. be32(h4)
+end
+
+-- EVP_BytesToKey(EVP_aes_256_cbc(), EVP_sha1(), NULL, key, #key, 5) → key32, iv16
+local function evp_bytes_to_key(key, count)
+	count = count or 5
+	local d, acc = "", ""
+	for _ = 1, count do
+		d = sha1(d .. key)
+		acc = acc .. d
+	end
+	return ssub(acc, 1, 32), ssub(acc, 33, 48)
+end
+
+-- ---------- AES ----------
+local SBOX = {
+	0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+	0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+	0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+	0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+	0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+	0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+	0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+	0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+	0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+	0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+	0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+	0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+	0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+	0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+	0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+	0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16,
+}
+local ISBOX = {}
+for i = 1, 256 do ISBOX[SBOX[i] + 1] = i - 1 end
+local RCON = {0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36}
+
+local function mul2(x) if x >= 128 then return bxor(lshift(x, 1) % 256, 0x1b) end return (x * 2) % 256 end
+local function gmul(a, b)
+	local p = 0
+	while b > 0 do
+		if b % 2 == 1 then p = bxor(p, a) end
+		a = mul2(a); b = math.floor(b / 2)
+	end
+	return p
+end
+
+local function expand_key(key32)
+	local w = {}
+	for i = 0, 7 do
+		local a, b, c, d = sbyte(key32, i * 4 + 1, i * 4 + 4)
+		w[i] = ((a * 256 + b) * 256 + c) * 256 + d
+	end
+	for i = 8, 59 do
+		local t = w[i - 1]
+		if i % 8 == 0 then
+			local b1, b2, b3, b4 = math.floor(t / 16777216) % 256, math.floor(t / 65536) % 256, math.floor(t / 256) % 256, t % 256
+			t = ((SBOX[b2 + 1] * 256 + SBOX[b3 + 1]) * 256 + SBOX[b4 + 1]) * 256 + SBOX[b1 + 1]
+			t = bxor(t, RCON[math.floor(i / 8)] * 16777216)
+		elseif i % 8 == 4 then
+			local b1, b2, b3, b4 = math.floor(t / 16777216) % 256, math.floor(t / 65536) % 256, math.floor(t / 256) % 256, t % 256
+			t = ((SBOX[b1 + 1] * 256 + SBOX[b2 + 1]) * 256 + SBOX[b3 + 1]) * 256 + SBOX[b4 + 1]
+		end
+		w[i] = bxor(w[i - 8], t)
+	end
+	return w
+end
+
+local function add_rk(s, rk, r)
+	for c = 0, 3 do
+		local w = rk[r * 4 + c]
+		s[c * 4 + 1] = bxor(s[c * 4 + 1], math.floor(w / 16777216) % 256)
+		s[c * 4 + 2] = bxor(s[c * 4 + 2], math.floor(w / 65536) % 256)
+		s[c * 4 + 3] = bxor(s[c * 4 + 3], math.floor(w / 256) % 256)
+		s[c * 4 + 4] = bxor(s[c * 4 + 4], w % 256)
+	end
+end
+
+local function enc_block(blk, rk)
+	local s = {}
+	for i = 1, 16 do s[i] = sbyte(blk, i) end
+	add_rk(s, rk, 0)
+	for r = 1, 14 do
+		for i = 1, 16 do s[i] = SBOX[s[i] + 1] end
+		-- ShiftRows
+		local t = {}
+		for c = 0, 3 do for rr = 0, 3 do t[rr + c * 4 + 1] = s[rr + ((c + rr) % 4) * 4 + 1] end end
+		s = t
+		if r < 14 then
+			for c = 0, 3 do
+				local i = c * 4
+				local a0, a1, a2, a3 = s[i + 1], s[i + 2], s[i + 3], s[i + 4]
+				s[i + 1] = bxor(bxor(mul2(a0), mul2(a1)), bxor(bxor(a1, a2), a3))
+				s[i + 2] = bxor(bxor(a0, mul2(a1)), bxor(bxor(mul2(a2), a2), a3))
+				s[i + 3] = bxor(bxor(a0, a1), bxor(bxor(mul2(a2), mul2(a3)), a3))
+				s[i + 4] = bxor(bxor(mul2(a0), a0), bxor(bxor(a1, a2), mul2(a3)))
+			end
+		end
+		add_rk(s, rk, r)
+	end
+	return schar(s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15], s[16])
+end
+
+local function dec_block(blk, rk)
+	local s = {}
+	for i = 1, 16 do s[i] = sbyte(blk, i) end
+	add_rk(s, rk, 14)
+	for r = 13, 0, -1 do
+		-- InvShiftRows
+		local t = {}
+		for c = 0, 3 do for rr = 0, 3 do t[rr + c * 4 + 1] = s[rr + ((c - rr) % 4) * 4 + 1] end end
+		s = t
+		for i = 1, 16 do s[i] = ISBOX[s[i] + 1] end
+		add_rk(s, rk, r)
+		if r > 0 then
+			for c = 0, 3 do
+				local i = c * 4
+				local a0, a1, a2, a3 = s[i + 1], s[i + 2], s[i + 3], s[i + 4]
+				s[i + 1] = bxor(bxor(gmul(a0, 14), gmul(a1, 11)), bxor(gmul(a2, 13), gmul(a3, 9)))
+				s[i + 2] = bxor(bxor(gmul(a0, 9), gmul(a1, 14)), bxor(gmul(a2, 11), gmul(a3, 13)))
+				s[i + 3] = bxor(bxor(gmul(a0, 13), gmul(a1, 9)), bxor(gmul(a2, 14), gmul(a3, 11)))
+				s[i + 4] = bxor(bxor(gmul(a0, 11), gmul(a1, 13)), bxor(gmul(a2, 9), gmul(a3, 14)))
+			end
+		end
+	end
+	return schar(s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15], s[16])
+end
+
+local function cbc_encrypt(key32, iv16, data)
+	local rk = expand_key(key32)
+	local pad = 16 - (#data % 16)
+	data = data .. srep(schar(pad), pad)
+	local out, prev = {}, { sbyte(iv16, 1, 16) }
+	for i = 1, #data, 16 do
+		local x = {}
+		for j = 1, 16 do x[j] = bxor(sbyte(data, i + j - 1), prev[j]) end
+		local e = enc_block(schar(x[1],x[2],x[3],x[4],x[5],x[6],x[7],x[8],x[9],x[10],x[11],x[12],x[13],x[14],x[15],x[16]), rk)
+		out[#out + 1] = e
+		prev = { sbyte(e, 1, 16) }
+	end
+	return concat(out)
+end
+
+local function cbc_decrypt(key32, iv16, data)
+	local rk = expand_key(key32)
+	local out, prev = {}, { sbyte(iv16, 1, 16) }
+	for i = 1, #data - (#data % 16), 16 do
+		local blk = ssub(data, i, i + 15)
+		local d = dec_block(blk, rk)
+		local x = {}
+		for j = 1, 16 do x[j] = bxor(sbyte(d, j), prev[j]) end
+		out[#out + 1] = schar(x[1],x[2],x[3],x[4],x[5],x[6],x[7],x[8],x[9],x[10],x[11],x[12],x[13],x[14],x[15],x[16])
+		prev = { sbyte(blk, 1, 16) }
+	end
+	local s = concat(out)
+	if #s == 0 then return s end
+	local pad = sbyte(s, #s)
+	if pad >= 1 and pad <= 16 then s = ssub(s, 1, #s - pad) end
+	return s
+end
+
+-- ===== crypto end =====
+
 local DIR        = "/usr/share/wifiauth"
 local CERT       = DIR .. "/ikcloud/client.crt"
 local KEY        = DIR .. "/ikcloud/client.key"
@@ -116,9 +333,9 @@ local function pb_get_varint(payload, want)
 	return nil
 end
 
-local function build_msg(msgtype, payload, ssid)
+local function build_msg(msgtype, payload, ssid, enc)
 	local body = string.char(0xa1, 1) .. u32be(18 + #payload) .. u32be(os.time() % 4294967296)
-		.. u32be(ssid or 0) .. string.char(msgtype, 0) .. payload
+		.. u32be(ssid or 0) .. string.char(msgtype, enc or 0) .. payload
 	local sum = 0
 	for i = 1, #body do sum = (sum + body:byte(i)) % 65536 end
 	return body .. u16be(sum)
@@ -231,6 +448,9 @@ local function run_once(gwid)
 		return false
 	end
 	local host, port, token = d.rc_host, tonumber(d.rc_port), d.token
+	local key = type(d.key) == "string" and d.key or ""
+	local aes_k, aes_iv = nil, nil
+	if key ~= "" then aes_k, aes_iv = evp_bytes_to_key(key, 5) end
 	local ka = tonumber(d.rc_keepalive_intvl) or KA_DEFAULT
 	if ka < 5 or ka > 300 then ka = KA_DEFAULT end
 	if type(host) ~= "string" or not port or type(token) ~= "string" then
@@ -288,19 +508,26 @@ local function run_once(gwid)
 				elseif mt == 5 then
 					-- 云发来的 rest ctrl 请求（RestCtrlReq{1: bytes req}，req 一般是 HTTP 请求）
 					-- 云端 30 秒内收不到 RestCtrlResp 就会发 session-end 把会话踢掉 → 一定要回
-					local req = pb_get_bytes(payload, 1) or payload
-					local txt = tostring(req):gsub("[^%g ]", ".")
-					log("ctrl req: enc=%s ssid=%s len=%d text=%s", tostring(enc), tostring(ssid), #req, txt:sub(1, 300))
-					if enc == 0 then
-						-- 回一个通用 HTTP 200 JSON（RestCtrlResp{1: bytes resp}）
-						local rb = '{"errno":0,"code":0,"message":"ok","data":{}}'
-						local http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
-							.. #rb .. "\r\nConnection: close\r\n\r\n" .. rb
-						sock:send(build_msg(6, pb_str(1, http), ssid))
-						log("ctrl resp sent (ssid=%s)", tostring(ssid))
-					else
-						log("ctrl req encrypted (enc=%s), not answered", tostring(enc))
+					-- enc ~= 0 时 payload 是 AES-256-CBC（EVP_BytesToKey(sha1,5,无盐) 派生 key/iv，密钥=AS 返回的 key）
+					local plain = payload
+					if enc ~= 0 and aes_k then
+						local ok, p = pcall(cbc_decrypt, aes_k, aes_iv, payload)
+						if ok and p then plain = p else log("ctrl decrypt failed") end
 					end
+					local req = pb_get_bytes(plain, 1) or plain
+					local txt = tostring(req):gsub("[^%g ]", ".")
+					log("ctrl req: enc=%s ssid=%s len=%d text=%s", tostring(enc), tostring(ssid), #req, txt:sub(1, 400))
+					-- 回一个通用 HTTP 200 JSON（RestCtrlResp{1: bytes resp}），按请求的 enc 加密回去
+					local rb = '{"errno":0,"code":0,"message":"ok","data":{}}'
+					local http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+						.. #rb .. "\r\nConnection: close\r\n\r\n" .. rb
+					local rp = pb_str(1, http)
+					if enc ~= 0 and aes_k then
+						local ok, c = pcall(cbc_encrypt, aes_k, aes_iv, rp)
+						if ok and c then rp = c end
+					end
+					sock:send(build_msg(6, rp, ssid, enc))
+					log("ctrl resp sent (ssid=%s enc=%s)", tostring(ssid), tostring(enc))
 				elseif mt == 6 then
 					log("ctrl resp: len=%d", #(payload or ""))
 				elseif mt == 7 or mt == 8 then
