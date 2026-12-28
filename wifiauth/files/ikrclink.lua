@@ -125,17 +125,33 @@ local function build_msg(msgtype, payload)
 end
 
 -- ---------- AS：拿 token + rc 地址 ----------
+--  ⚠ 爱快客户端证书是 RSA 1024 位：OpenSSL 3.x 的 curl 默认安全级别（2）会报
+--    "ee key too small"（curl error 58）→ 用 --ciphers 'DEFAULT@SECLEVEL=0' 降级才收；
+--    mbedtls 的 curl 不认这个参数 → 失败了一次再不带它试一遍。
 local function as_access(gwid)
 	local body = string.format(
 		'{"basic_info":{"gwid":"%s","version":"3.7.15","arch":"x86_64","rc_ver":"1.0.2024091209"},"reason":"startup"}', gwid)
-	local cmd = "curl -sS -k --max-time 20 --cert '" .. CERT .. "' --key '" .. KEY .. "' --pass '" .. PASS
-		.. "' -H 'Content-Type: application/json' --data '" .. body .. "' '" .. AS_URL .. gwid .. "'"
-	local out = sh(cmd)
+	local function curl(extra)
+		local cmd = "curl -sS -k --max-time 20 " .. extra .. " --cert '" .. CERT .. "' --key '" .. KEY
+			.. "' --pass '" .. PASS .. "' -H 'Content-Type: application/json' --data '" .. body
+			.. "' '" .. AS_URL .. gwid .. "' 2>&1"
+		local p = io.popen(cmd)
+		if not p then return "" end
+		local out = p:read("*a") or ""
+		p:close()
+		return out
+	end
+	local out = curl("--ciphers 'DEFAULT@SECLEVEL=0'")
 	local res = jsonc.parse(out or "")
 	if type(res) == "table" and res.errno == 0 and type(res.data) == "table" then
 		return res.data
 	end
-	return nil, out
+	local out2 = curl("")
+	res = jsonc.parse(out2 or "")
+	if type(res) == "table" and res.errno == 0 and type(res.data) == "table" then
+		return res.data
+	end
+	return nil, (out2 ~= "" and out2 or out)
 end
 
 -- 从缓冲区切一条完整消息（不阻塞）
