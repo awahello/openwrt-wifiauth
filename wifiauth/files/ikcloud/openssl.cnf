@@ -1,0 +1,13 @@
+# 给 ikrclink.lua 里 curl 用的 OpenSSL 配置（OPENSSL_CONF= 指过来）
+# 爱快客户端证书是 RSA 1024 位，OpenSSL 3.x 默认安全级别 2 会报 “ee key too small”；
+# 这里把 system_default 的 SECLEVEL 降到 0，SSL_CTX_new() 时生效（比 curl --ciphers 早）。
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = ssl_sect
+
+[ssl_sect]
+system_default = system_default_sect
+
+[system_default_sect]
+CipherString = DEFAULT@SECLEVEL=0

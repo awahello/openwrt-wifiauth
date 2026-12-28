@@ -132,7 +132,10 @@ local function as_access(gwid)
 	local body = string.format(
 		'{"basic_info":{"gwid":"%s","version":"3.7.15","arch":"x86_64","rc_ver":"1.0.2024091209"},"reason":"startup"}', gwid)
 	local function curl(extra)
-		local cmd = "curl -sS -k --max-time 20 " .. extra .. " --cert '" .. CERT .. "' --key '" .. KEY
+		-- OPENSSL_CONF：把 OpenSSL 的 system_default SECLEVEL 降到 0（SSL_CTX_new 时就生效，
+		-- 比 --ciphers 早；curl 的 --ciphers 是在加载客户端证书之后才设的，对 1024 位密钥没用）
+		local cmd = "OPENSSL_CONF='" .. DIR .. "/ikcloud/openssl.cnf' curl -sS -k --max-time 20 " .. extra
+			.. " --cert '" .. CERT .. "' --key '" .. KEY
 			.. "' --pass '" .. PASS .. "' -H 'Content-Type: application/json' --data '" .. body
 			.. "' '" .. AS_URL .. gwid .. "' 2>&1"
 		local p = io.popen(cmd)

@@ -42,6 +42,7 @@ define Package/wifiauth/install
 	$(INSTALL_DIR) $(1)/usr/share/wifiauth/ikcloud
 	$(INSTALL_DATA) ./files/ikcloud/client.crt $(1)/usr/share/wifiauth/ikcloud/client.crt
 	$(INSTALL_DATA) ./files/ikcloud/client.key $(1)/usr/share/wifiauth/ikcloud/client.key
+	$(INSTALL_DATA) ./files/ikcloud/openssl.cnf $(1)/usr/share/wifiauth/ikcloud/openssl.cnf
 	$(INSTALL_DATA) ./files/portal/index.html $(1)/usr/share/wifiauth/portal/index.html
 	$(INSTALL_DATA) ./files/portal/custom.html.example $(1)/usr/share/wifiauth/portal/custom.html.example
 	$(INSTALL_DIR) $(1)/usr/share/wifiauth/portal/templates/custom
