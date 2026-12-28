@@ -116,12 +116,40 @@ local function pb_get_varint(payload, want)
 	return nil
 end
 
-local function build_msg(msgtype, payload)
+local function build_msg(msgtype, payload, ssid)
 	local body = string.char(0xa1, 1) .. u32be(18 + #payload) .. u32be(os.time() % 4294967296)
-		.. u32be(0) .. string.char(msgtype, 0) .. payload
+		.. u32be(ssid or 0) .. string.char(msgtype, 0) .. payload
 	local sum = 0
 	for i = 1, #body do sum = (sum + body:byte(i)) % 65536 end
 	return body .. u16be(sum)
+end
+
+-- 取 protobuf 里某个 bytes 字段（field=1 → RestCtrlReq.req / RestCtrlResp.resp）
+local function pb_get_bytes(payload, want)
+	local i, n = 1, #payload
+	while i <= n do
+		local tag = payload:byte(i); i = i + 1
+		local field, wt = math.floor(tag / 8), tag % 8
+		if wt == 2 then
+			local len, mul = 0, 1
+			while i <= n do
+				local b = payload:byte(i); i = i + 1
+				len = len + (b % 128) * mul
+				if b < 128 then break end
+				mul = mul * 128
+			end
+			if field == want then return payload:sub(i, i + len - 1) end
+			i = i + len
+		elseif wt == 0 then
+			while i <= n do
+				local b = payload:byte(i); i = i + 1
+				if b < 128 then break end
+			end
+		else
+			return nil
+		end
+	end
+	return nil
 end
 
 -- ---------- AS：拿 token + rc 地址 ----------
@@ -259,9 +287,20 @@ local function run_once(gwid)
 					-- pong，正常
 				elseif mt == 5 then
 					-- 云发来的 rest ctrl 请求（RestCtrlReq{1: bytes req}，req 一般是 HTTP 请求）
-					local txt = tostring(payload):gsub("[^%g ]", ".")
-					log("ctrl req: enc=%s ssid=%s len=%d hex=%s text=%s",
-						tostring(enc), tostring(ssid), #payload, hex(payload, 400), txt:sub(1, 400))
+					-- 云端 30 秒内收不到 RestCtrlResp 就会发 session-end 把会话踢掉 → 一定要回
+					local req = pb_get_bytes(payload, 1) or payload
+					local txt = tostring(req):gsub("[^%g ]", ".")
+					log("ctrl req: enc=%s ssid=%s len=%d text=%s", tostring(enc), tostring(ssid), #req, txt:sub(1, 300))
+					if enc == 0 then
+						-- 回一个通用 HTTP 200 JSON（RestCtrlResp{1: bytes resp}）
+						local rb = '{"errno":0,"code":0,"message":"ok","data":{}}'
+						local http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+							.. #rb .. "\r\nConnection: close\r\n\r\n" .. rb
+						sock:send(build_msg(6, pb_str(1, http), ssid))
+						log("ctrl resp sent (ssid=%s)", tostring(ssid))
+					else
+						log("ctrl req encrypted (enc=%s), not answered", tostring(enc))
+					end
 				elseif mt == 6 then
 					log("ctrl resp: len=%d", #(payload or ""))
 				elseif mt == 7 or mt == 8 then
