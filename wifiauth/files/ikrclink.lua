@@ -158,13 +158,20 @@ local function as_access(gwid)
 end
 
 -- 从缓冲区切一条完整消息（不阻塞）
+local function hex(s, maxn)
+	local t = {}
+	for i = 1, math.min(#s, maxn or 256) do t[#t + 1] = string.format("%02x", s:byte(i)) end
+	return table.concat(t)
+end
+
 local function pop_msg(buf)
 	if #buf >= 18 then
 		local len = buf:byte(3) * 16777216 + buf:byte(4) * 65536 + buf:byte(5) * 256 + buf:byte(6)
 		if len < 18 then return nil, nil, nil end
 		if #buf >= len then
 			local m = buf:sub(1, len)
-			return m:byte(15), m:sub(17, len - 2), buf:sub(len + 1)
+			local ssid = m:byte(11) * 16777216 + m:byte(12) * 65536 + m:byte(13) * 256 + m:byte(14)
+			return m:byte(15), m:sub(17, len - 2), buf:sub(len + 1), m:byte(16), ssid
 		end
 	end
 	return nil, nil, buf
@@ -245,13 +252,18 @@ local function run_once(gwid)
 		if d2 and #d2 > 0 then
 			buf = buf .. d2
 			while true do
-				local mt, payload, nb = pop_msg(buf)
+				local mt, payload, nb, enc, ssid = pop_msg(buf)
 				if not mt then break end
 				buf = nb
 				if mt == 2 then
 					-- pong，正常
-				elseif mt == 5 or mt == 6 then
-					log("ctrl msg type %d len %d (ignored)", mt, #(payload or ""))
+				elseif mt == 5 then
+					-- 云发来的 rest ctrl 请求（RestCtrlReq{1: bytes req}，req 一般是 HTTP 请求）
+					local txt = tostring(payload):gsub("[^%g ]", ".")
+					log("ctrl req: enc=%s ssid=%s len=%d hex=%s text=%s",
+						tostring(enc), tostring(ssid), #payload, hex(payload, 400), txt:sub(1, 400))
+				elseif mt == 6 then
+					log("ctrl resp: len=%d", #(payload or ""))
 				elseif mt == 7 or mt == 8 then
 					log("cloud asked disconnect (type %d)", mt)
 					sock:close(); return true
