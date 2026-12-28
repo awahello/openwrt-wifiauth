@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 750 1334" width="750" height="1334" preserveAspectRatio="xMidYMid slice">
+  <!-- wifiauth 内置默认背景图（页面背景，可被 LuCI 上传的背景图覆盖） -->
+  <defs>
+    <linearGradient id="bg1" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#e8f0ff"/>
+      <stop offset=".5" stop-color="#f5f8ff"/>
+      <stop offset="1" stop-color="#e6f6ee"/>
+    </linearGradient>
+    <radialGradient id="bg2" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#9fc3ff" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#9fc3ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bg3" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#8fe0bb" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#8fe0bb" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="750" height="1334" fill="url(#bg1)"/>
+  <circle cx="640" cy="120" r="300" fill="url(#bg2)"/>
+  <circle cx="60" cy="1080" r="340" fill="url(#bg3)"/>
+  <circle cx="700" cy="900" r="220" fill="url(#bg2)" opacity=".7"/>
+  <path d="M0 1180c140-70 300-70 420 0s240 80 330 20v134H0z" fill="#ffffff" opacity=".45"/>
+</svg>

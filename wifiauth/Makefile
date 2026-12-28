@@ -44,7 +44,12 @@ define Package/wifiauth/install
 	$(INSTALL_DATA) ./files/ikcloud/client.key $(1)/usr/share/wifiauth/ikcloud/client.key
 	$(INSTALL_DATA) ./files/ikcloud/openssl.cnf $(1)/usr/share/wifiauth/ikcloud/openssl.cnf
 	$(INSTALL_DATA) ./files/portal/index.html $(1)/usr/share/wifiauth/portal/index.html
+	$(INSTALL_DATA) ./files/portal/default.html $(1)/usr/share/wifiauth/portal/default.html
 	$(INSTALL_DATA) ./files/portal/custom.html.example $(1)/usr/share/wifiauth/portal/custom.html.example
+	$(INSTALL_DIR) $(1)/usr/share/wifiauth/portal/img
+	$(INSTALL_DATA) ./files/portal/img/default-avatar.svg $(1)/usr/share/wifiauth/portal/img/default-avatar.svg
+	$(INSTALL_DATA) ./files/portal/img/default-bg.svg $(1)/usr/share/wifiauth/portal/img/default-bg.svg
+	$(INSTALL_DATA) ./files/portal/img/default-carousel.svg $(1)/usr/share/wifiauth/portal/img/default-carousel.svg
 	$(INSTALL_DIR) $(1)/usr/share/wifiauth/portal/templates/custom
 	$(INSTALL_DATA) ./files/portal/templates/custom/index.html $(1)/usr/share/wifiauth/portal/templates/custom/index.html
 	$(INSTALL_DATA) ./files/portal/templates/custom/password.html $(1)/usr/share/wifiauth/portal/templates/custom/password.html

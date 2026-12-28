@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 750 420" width="750" height="420" preserveAspectRatio="xMidYMid slice">
+  <!-- wifiauth 内置默认轮播图（没配轮播图时显示） -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3d7bf7"/>
+      <stop offset=".6" stop-color="#7fb2ff"/>
+      <stop offset="1" stop-color="#cfe6ff"/>
+    </linearGradient>
+    <linearGradient id="hill1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4cc38a"/>
+      <stop offset="1" stop-color="#1f8f66"/>
+    </linearGradient>
+    <linearGradient id="hill2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f9e77"/>
+      <stop offset="1" stop-color="#166a52"/>
+    </linearGradient>
+  </defs>
+  <rect width="750" height="420" fill="url(#sky)"/>
+  <circle cx="590" cy="110" r="58" fill="#fff6c9" opacity=".95"/>
+  <circle cx="590" cy="110" r="86" fill="#fff6c9" opacity=".25"/>
+  <path d="M0 330c90-60 170-70 260-30s170 40 250-10 170-70 240-40v170H0z" fill="url(#hill1)"/>
+  <path d="M0 390c110-40 210-40 310 0s200 50 290 10 150-30 150-30v50H0z" fill="url(#hill2)"/>
+  <g fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round" opacity=".95">
+    <path d="M150 210a120 120 0 0 1 170 0"/>
+    <path d="M175 245a85 85 0 0 1 120 0"/>
+    <path d="M200 278a48 48 0 0 1 70 0"/>
+  </g>
+  <circle cx="235" cy="308" r="13" fill="#ffffff"/>
+  <text x="375" y="80" text-anchor="middle" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-size="34" font-weight="700" fill="#ffffff">欢迎连接 WiFi</text>
+  <text x="375" y="114" text-anchor="middle" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-size="16" fill="#eaf2ff">Welcome to WiFi</text>
+</svg>

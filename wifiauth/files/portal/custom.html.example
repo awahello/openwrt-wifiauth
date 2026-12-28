@@ -21,6 +21,12 @@
     {{CAROUSEL}}  轮播图（<div class="carousel">…；没设就空）
     {{INTRO}}     简介（<p class="intro">；没设就空）
     {{CONTACT}}   联系方式（<p class="contact">；没设就空）
+    {{AVATAR}}    头像地址（没设 = /img/default-avatar.svg）
+    {{BG}}        页面背景图地址（没设 = /img/default-bg.svg；放 CSS url("{{BG}}") 里用）
+    {{METHODS}}   认证方式按钮 + 表单 HTML（按 uci auth_methods 生成；仿爱快彩色按钮）
+
+  提示：想用「仿爱快认证模板」那一套默认样式，直接改 /usr/share/wifiauth/portal/default.html 即可，
+        不需要 custom.html。
 
   硬性要求（不然认证不工作）：
     · 表单必须 POST 到 /cgi-bin/portal

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160">
+  <!-- wifiauth 内置默认头像（可被 LuCI 上传的头像覆盖） -->
+  <defs>
+    <linearGradient id="ag" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b8def"/>
+      <stop offset="1" stop-color="#7c5cff"/>
+    </linearGradient>
+  </defs>
+  <circle cx="80" cy="80" r="80" fill="url(#ag)"/>
+  <circle cx="80" cy="61" r="25" fill="#ffffff" opacity=".95"/>
+  <path d="M31 143c6-30 25-45 49-45s43 15 49 45a80 80 0 0 1-98 0z" fill="#ffffff" opacity=".95"/>
+</svg>

@@ -94,10 +94,17 @@ opkg install wifiauth_*.ipk luci-app-wifiauth_*.ipk
 | `dns_port` | 15353 | 劫持 DNS 的端口（单独 dnsmasq 实例，只监听 lan_ip） |
 | `session_timeout` | 3600 | 认证有效期（秒）；0 = 永久 |
 | `backend` | local | 认证模式：`local` 本地模拟 / `ikuai` 爱快云认证 |
-| `auth_mode` | password | （本地模拟）`password` / `click` / `voucher` |
-| `password` | （空） | （本地模拟）password 方式的密码 |
-| `vouchers` | 列表 | （本地模拟）voucher 方式的卡密（一次性） |
-| `page_title` / `page_contact` / `page_intro` / `logo` / `carousel` | — | （本地模拟）认证页外观 |
+| `auth_methods` | 列表 | （本地模拟）启用的认证方式（可多选）：`password` 密码 / `userpass` 用户 / `click` 一键 / `trial` 试用 / `countdown` 倒计时 / `phone` 手机 / `voucher` 上网码；空/没这个字段 = 回退老 `auth_mode`；`none` = 一个都不启用 |
+| `auth_mode` | password | 老字段（兼容）：`password` / `click` / `voucher` |
+| `password` | （空） | （本地模拟）密码认证的密码 |
+| `users` | 列表 | （本地模拟）用户认证账号，每项 `账号:密码` |
+| `vouchers` | 列表 | （本地模拟）上网码认证的卡密（一次性） |
+| `trial_timeout` / `trial_once` | 1800 / 1 | （本地模拟）试用时长（秒）/ 每台设备是否只能试用一次 |
+| `countdown_sec` | 10 | （本地模拟）倒计时认证的倒计时秒数（结束自动认证） |
+| `phone_code` | （空） | （本地模拟）手机认证固定验证码（空 = 只校验手机号格式） |
+| `page_title` / `page_contact` / `page_intro` | — | （本地模拟）认证页文字：标题 / 联系方式 / 简介 |
+| `avatar` / `logo` / `bg_image` / `carousel` | （空） | （本地模拟）头像 / LOGO / 背景图 / 轮播图（`/img/xxx` 或 URL；空 = 用内置默认图 `/img/default-*.svg`；LuCI 可直接上传覆盖） |
+| `ios_mac_inherit` | 1 | （本地模拟）iPhone 私有地址「轮换」后免重认证（按 DHCP 主机名继承认证） |
 | `redirect_url` | https://www.baidu.com | （本地模拟）认证成功后页面跳转 |
 | `popup_apple` / `popup_android` | 1 | （本地模拟）连上 WiFi 是否自动弹认证页 |
 | `cloud_gwid` | （空） | （爱快云认证）设备 GWID，绑定时自动生成 |
@@ -166,15 +173,20 @@ cp /usr/share/wifiauth/portal/custom.html.example /usr/share/wifiauth/portal/cus
 | `{{REDIRECT}}` | 认证后跳转网址（`redirect_url`） |
 | `{{MODE}}` | 认证方式：password / click / voucher |
 | `{{STATE}}` | guest（未认证）/ authed（已认证） |
+| `{{AVATAR}}` / `{{BG}}` | 头像 / 页面背景图地址（没设就是内置默认图） |
+| `{{LOGO}}` / `{{CAROUSEL}}` / `{{INTRO}}` / `{{CONTACT}}` | LOGO / 轮播图 / 简介 / 联系方式（HTML 片段，没设就空） |
+| `{{METHODS}}` | 认证方式按钮 + 表单（按 `auth_methods` 生成，仿爱快认证模板的彩色圆角按钮） |
 
 **硬性要求**：表单必须 `method="post" action="/cgi-bin/portal"`；密码/卡密输入框 `name="pass"`；
 退出登录链接 `/cgi-bin/portal?action=logout`。
 
-### 方式 B：直接改默认页
+### 方式 B：改默认页
 
-- 默认认证页 HTML 在 `/usr/share/wifiauth/portal/cgi-bin/portal` 的 heredoc 里（搜索 `<div class="card">`）
+- 默认认证页模板：`/usr/share/wifiauth/portal/default.html`（仿爱快认证模板样式：轮播图 + 头像/名称/联系方式 +
+  简介 +「选择联网方式」+ 彩色按钮）。改完直接生效；想保留默认页就复制成 `custom.html` 再改。
+- 内置默认图：`/usr/share/wifiauth/portal/img/default-{avatar,bg,carousel}.svg`
 - 0 秒跳转页：`/usr/share/wifiauth/portal/index.html`（只是 meta refresh 到 `/cgi-bin/portal`）
-- 标题用 `uci wifiauth.main.page_title`（LuCI → WiFi 认证 → 认证页标题）
+- 标题用 `uci wifiauth.main.page_title`（LuCI → WiFi 认证 → 页面标题）
 
 ---
 
@@ -186,8 +198,9 @@ LuCI → 服务 → WiFi 认证。页面按「认证模式」自动切换显示�
 |---|---|---|
 | 基本设置 | 两种模式都显示 | enabled、lan_iface（自动列网卡）、portal_port、dns_port、session_timeout |
 | 认证模式 | 两种模式都显示 | `backend`：本地模拟 / 爱快云认证 |
-| 本地模拟 · 认证页外观 | 仅本地模拟 | page_title、page_contact、page_intro、logo、carousel（轮播图，最多 5 张）、redirect_url |
-| 本地模拟 · 认证方式 | 仅本地模拟 | auth_mode（固定密码 / 一键认证 / 卡密）；选固定密码 → 认证密码；选卡密 → 卡密列表 |
+| 本地模拟 · 认证页外观 | 仅本地模拟 | 认证页预览链接、page_title、page_contact、page_intro、**头像/LOGO/背景图/轮播图（可上传覆盖 + 恢复默认）**、redirect_url |
+| 本地模拟 · 认证方式 | 仅本地模拟 | auth_methods（多选：密码 / 用户 / 一键 / 试用 / 倒计时 / 手机 / 上网码）+ 各方式参数（密码、users、trial_timeout/trial_once、countdown_sec、phone_code、vouchers） |
+| 本地模拟 · 已认证设备 | 仅本地模拟 | 已认证设备表（IP / MAC / 主机名 / 认证方式 / 用户 / 剩余有效期）+「取消认证」「设置过期（分钟）」+ ios_mac_inherit 开关 |
 | 本地模拟 · 终端展示 | 仅本地模拟 | popup_apple、popup_android（关掉 = 该设备连上 WiFi 不自动弹认证页） |
 | 爱快云认证 | 仅爱快云认证 | 绑定状态、GWID、绑定码、认证方式说明（去爱快云后台设）、认证模板状态 |
 | 免认证设置 | 两种模式都显示 | 选择设备加入免认证（弹窗多选）、bypass_mac、allow_ip、allow_domain、allow_domain_https |
@@ -203,7 +216,17 @@ LuCI → 服务 → WiFi 认证。页面按「认证模式」自动切换显示�
 - **allow_ip**：直接进 nft 的 `allow_ip` 集合 → 未认证访问这些 IP：nat 不重定向、forward 不 drop → 直接放行。
 - **allow_domain / allow_domain_https**：服务 start 时用 nslookup 解析成 IP 塞进 `allow_ip` 集合（重启服务刷新）。
 - **popup_apple=0** → 把 captive.apple.com 等系统检测域名加进 allow_ip（设备拿到正常响应就不弹页）；**popup_android=0** → connectivitycheck.gstatic.com 等。
-- 没做的：无流量超时（idle timeout）、图片上传控件（用地址代替）、微信连 WiFi / 短信 / 钉钉等云认证。
+- **图片上传**：头像 / LOGO / 背景图 / 轮播图都是 LuCI 里的文件选择控件（FileUpload → LuCI 自带 `/cgi-bin/cgi-upload` 传到
+  `/etc/luci-uploads/`）→ 点「保存并应用」时 `commit_handler` 校验（jpg/png/gif/webp，按文件头认、≤2MB）→ 拷到
+  `/usr/share/wifiauth/portal/img/<槽位>-<时间>.<ext>`，uci 里存 `/img/xxx`；「恢复默认 / 清空」勾上保存就回内置默认图。
+- **已认证设备**（本地模拟）：列表来自 nft 的 `auth` 集合（真实状态）+ `/tmp/wifiauth/authdb`（IP / 方式 / 用户 / 主机名）。
+  「取消认证」= `nft delete element ... auth { MAC }` → 设备立刻被踢下线，下次打开网页重新弹认证页；
+  「设置过期」= 重设该 MAC 的 timeout（填分钟数，0/留空 = 永久）。这两个操作**不重启服务**（只改 nft 集合）。
+  `restart` 前会把 auth 集合快照到 `/tmp/wifiauth/auth_cache`、start 后恢复 → 改配置 / 上传图片不会把已认证设备全踢下线。
+- **iPhone 私有地址轮换**（`ios_mac_inherit`，默认开）：iOS 18「轮换」私有无线局域网地址后 MAC 会变 →
+  新 MAC 的 DHCP 主机名如果和某个还在认证中的设备一样，自动把认证继承给新 MAC（沿用剩余有效期，老 MAC 删掉）；
+  若新 MAC 的第一条请求是苹果/安卓的「有没有门户」探测，直接回 `Success` / `204` → 系统不弹认证页。
+- 没做的：无流量超时（idle timeout）、微信连 WiFi / QQ / 微博 / 短信这类要第三方平台密钥的 OAuth 认证（本地模拟做不了，用爱快云认证）。
 
 ---
 
@@ -213,7 +236,7 @@ LuCI → 服务 → WiFi 认证。页面按「认证模式」自动切换显示�
 
 | backend | 行为 | LuCI 里显示 |
 |---|---|---|
-| **local**（默认） | 插件自己模拟：插件自带认证页（默认页 / custom.html 模板），`POST /cgi-bin/portal`（pass=…），密码 / 一键 / 卡密 | 本地模拟的 3 块（外观 / 认证方式 / 终端展示） |
+| **local**（默认） | 插件自己模拟：插件自带认证页（`default.html` 仿爱快模板样式 / `custom.html` 模板），`POST /cgi-bin/portal`（`method=…`），支持密码 / 用户 / 一键 / 试用 / 倒计时 / 手机 / 上网码（可多选，页面出彩色按钮）；后台可看已认证设备、取消认证、单独设过期；iPhone 换 MAC 免重认证 | 本地模拟的 4 块（外观 / 认证方式 / 已认证设备 / 终端展示） |
 | **ikuai** | 爱快云认证：iKuai 兼容后端，未认证 302 到 `/templates/custom/index.html?timestamp=&gwid=&user_ip=&mac=&router_ver=&firmware=`；认证走 `/Action/webauth-up?type=…`（3 固定密码 md5(密码+ip+mac) / md5(密码+"nullnull")、7/14 一键、11 试用、2 优惠券 username、1 账号密码）；结果 302 `/templates/custom/end.html?res=success|fail&status=…&errmsg=…&timestamp=…` | 只显示爱快云认证（绑定状态 / GWID / 绑定码 / 认证方式说明 / 认证模板） |
 
 **爱快云认证（ikuai）**：

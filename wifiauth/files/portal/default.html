@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<title>{{TITLE}}</title>
+<!--
+  wifiauth 本地模拟 · 默认认证页模板（仿爱快认证模板样式）
+  占位符（CGI 会替换）：
+    {{TITLE}} 页面标题/名称   {{AVATAR}} 头像地址      {{CONTACT}} 联系方式
+    {{INTRO}} 简介            {{LOGO}} LOGO 图片     {{CAROUSEL}} 轮播图
+    {{BG}} 页面背景图         {{METHODS}} 认证方式按钮+表单   {{MSG}} 提示条
+    {{AUTHED}} 已认证面板     {{IP}} {{MAC}} 客户端信息
+  想要完全自定义：把它复制成同目录 custom.html 再改（custom.html 存在时优先用它）。
+-->
+<style>
+:root{--ink:#1f2937;--sub:#6b7280;--line:#e5e7eb;--card:#fff}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0}
+body{min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  color:var(--ink);background:#eef3fb;background-image:url("{{BG}}");background-size:cover;background-position:center;background-attachment:fixed;background-repeat:no-repeat}
+.wrap{max-width:420px;margin:0 auto;padding:0 0 26px;min-height:100vh}
+.card{background:var(--card);border-radius:0 0 22px 22px;box-shadow:0 18px 50px rgba(15,23,42,.12);overflow:hidden}
+/* 轮播图 */
+.carousel{position:relative;width:100%;height:0;padding-top:52%;background:#dbeafe;overflow:hidden}
+.carousel .slides{position:absolute;inset:0;display:flex;transition:transform .45s ease}
+.carousel .slides img{flex:0 0 100%;width:100%;height:100%;object-fit:cover;display:block}
+.carousel .arrow{position:absolute;top:50%;transform:translateY(-50%);width:30px;height:30px;border:0;border-radius:50%;
+  background:rgba(0,0,0,.28);color:#fff;font-size:18px;line-height:30px;text-align:center;cursor:pointer;padding:0;opacity:.75}
+.carousel .arrow.prev{left:8px}.carousel .arrow.next{right:8px}
+.carousel .dots{position:absolute;left:0;right:0;bottom:8px;display:flex;justify-content:center;gap:6px}
+.carousel .dots i{width:6px;height:6px;border-radius:3px;background:rgba(255,255,255,.55);transition:all .25s}
+.carousel .dots i.on{background:#fff;width:16px}
+/* 头像 + 名称 + 联系方式 */
+.profile{display:flex;align-items:center;gap:12px;padding:16px 20px 0}
+.avatar{width:56px;height:56px;border-radius:50%;object-fit:cover;background:#e5e7eb;flex:0 0 auto;box-shadow:0 2px 8px rgba(15,23,42,.14)}
+.who{min-width:0;flex:1 1 auto}
+.who .name{font-size:17px;font-weight:700;line-height:1.3;word-break:break-word}
+.who .contact{font-size:13px;color:var(--sub);margin-top:2px;word-break:break-word}
+.logo{display:block;margin:14px auto 0;max-height:46px;max-width:170px}
+.intro{margin:12px 20px 0;font-size:14px;line-height:1.75;color:#374151;word-break:break-word}
+/* 选择联网方式 */
+.choose{margin:22px 0 12px;text-align:center}
+.choose b{display:block;font-size:15px;font-weight:600;color:#111827}
+.choose small{display:block;font-size:12px;color:#9ca3af;margin-top:3px}
+.methods{padding:0 22px}
+.mbtn{display:flex;align-items:center;gap:12px;width:100%;border:0;border-radius:999px;padding:9px 18px 9px 10px;margin:11px 0;
+  cursor:pointer;color:#fff;text-align:left;box-shadow:0 8px 18px rgba(15,23,42,.16);transition:transform .08s ease;font-family:inherit}
+.mbtn:active{transform:scale(.985)}
+.mbtn .mic{width:38px;height:38px;border-radius:50%;background:rgba(255,255,255,.22);display:flex;align-items:center;justify-content:center;flex:0 0 auto}
+.mbtn .mic svg{width:20px;height:20px;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.mbtn .mtxt{display:flex;flex-direction:column;line-height:1.25}
+.mbtn .mtxt b{font-size:15px;font-weight:700}
+.mbtn .mtxt small{font-size:11px;opacity:.85}
+.m-pw{background:linear-gradient(135deg,#12b76a,#34d399)}
+.m-userpass{background:linear-gradient(135deg,#4f6ef7,#7b8cff)}
+.m-click{background:linear-gradient(135deg,#0ea5e9,#22d3ee)}
+.m-trial{background:linear-gradient(135deg,#f43f5e,#fb7185)}
+.m-countdown{background:linear-gradient(135deg,#f59e0b,#fbbf24)}
+.m-phone{background:linear-gradient(135deg,#7c3aed,#a78bfa)}
+.m-voucher{background:linear-gradient(135deg,#d97706,#f59e0b)}
+.mform{margin:2px 0 10px;padding:14px;border-radius:16px;background:#f8fafc;border:1px solid var(--line)}
+.mform input{width:100%;padding:11px 13px;border:1px solid #cbd5e1;border-radius:10px;font-size:16px;outline:none;margin-bottom:8px;background:#fff;color:var(--ink)}
+.mform input:focus{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.14)}
+.mform .msubmit{width:100%;padding:11px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:15px;cursor:pointer;font-family:inherit}
+/* 提示条 / 已认证 */
+.msg{margin:14px 22px 0;padding:10px 12px;border-radius:12px;font-size:14px}
+.msg.ok{background:#dcfce7;color:#166534}.msg.err{background:#fee2e2;color:#991b1b}.msg.info{background:#e0f2fe;color:#075985}
+.authed{margin:16px 22px 0;text-align:center}
+.authed .ok{font-size:15px;color:#166534;background:#dcfce7;border-radius:12px;padding:11px}
+.authed a.go{display:block;margin-top:12px;padding:12px;border-radius:999px;background:linear-gradient(135deg,#12b76a,#34d399);
+  color:#fff;text-decoration:none;font-weight:600;box-shadow:0 8px 18px rgba(18,183,106,.25)}
+.authed .logout{display:inline-block;margin-top:12px;font-size:13px;color:#6b7280}
+.foot{margin:18px 22px 0;text-align:center;font-size:11px;color:#9ca3af;word-break:break-all}
+/* 倒计时认证遮罩 */
+.cd-mask{position:fixed;inset:0;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;z-index:99}
+.cd-box{background:#fff;border-radius:20px;padding:26px 34px;text-align:center;min-width:200px;box-shadow:0 20px 60px rgba(0,0,0,.3)}
+.cd-num{font-size:46px;font-weight:800;color:#2563eb;line-height:1.1}
+.cd-tip{font-size:13px;color:#6b7280;margin-top:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    {{CAROUSEL}}
+    <div class="profile">
+      <img class="avatar" src="{{AVATAR}}" alt="">
+      <div class="who">
+        <div class="name">{{TITLE}}</div>
+        <div class="contact">{{CONTACT}}</div>
+      </div>
+    </div>
+    {{LOGO}}
+    <p class="intro">{{INTRO}}</p>
+    {{MSG}}
+    {{AUTHED}}
+    <div class="methods">{{METHODS}}</div>
+    <p class="foot">IP {{IP}} · MAC {{MAC}}</p>
+  </div>
+</div>
+<script>
+(function () {
+  'use strict';
+  // ===== 轮播图：自动播放 + 左右箭头 + 圆点 + 手指滑动 =====
+  var slides = document.querySelector('.carousel .slides');
+  if (slides) {
+    var n = slides.children.length, cur = 0;
+    var dots = document.querySelectorAll('.carousel .dots i');
+    function go(k) {
+      cur = (k % n + n) % n;
+      slides.style.transform = 'translateX(' + (-cur * 100) + '%)';
+      for (var j = 0; j < dots.length; j++) dots[j].className = (j === cur ? 'on' : '');
+    }
+    var timer = n > 1 ? setInterval(function () { go(cur + 1); }, 4500) : null;
+    function stop() { if (timer) { clearInterval(timer); timer = null; } }
+    var prev = document.querySelector('.carousel .prev'), next = document.querySelector('.carousel .next');
+    if (prev) prev.onclick = function () { stop(); go(cur - 1); };
+    if (next) next.onclick = function () { stop(); go(cur + 1); };
+    var x0 = null;
+    slides.addEventListener('touchstart', function (e) { x0 = e.touches[0].clientX; }, { passive: true });
+    slides.addEventListener('touchend', function (e) {
+      if (x0 === null) return;
+      var dx = e.changedTouches[0].clientX - x0; x0 = null;
+      if (Math.abs(dx) > 30) { stop(); go(cur + (dx < 0 ? 1 : -1)); }
+    }, { passive: true });
+    go(0);
+  }
+  // ===== 认证方式按钮：输入类方式点开对应表单（再点收起） =====
+  var btns = document.querySelectorAll('.mbtn[data-form]');
+  for (var i = 0; i < btns.length; i++) {
+    btns[i].addEventListener('click', function () {
+      var f = document.getElementById(this.getAttribute('data-form'));
+      if (!f) return;
+      var isOpen = !f.hasAttribute('hidden');
+      var all = document.querySelectorAll('.mform');
+      for (var k = 0; k < all.length; k++) all[k].setAttribute('hidden', '');
+      if (!isOpen) {
+        f.removeAttribute('hidden');
+        var inp = f.querySelector('input:not([type=hidden])');
+        if (inp) try { inp.focus(); } catch (e) {}
+      }
+    });
+  }
+  // ===== 倒计时认证：点按钮后先倒计时，结束自动提交 =====
+  var cd = document.getElementById('mf-countdown');
+  if (cd) {
+    var secs = parseInt(cd.getAttribute('data-sec') || '10', 10);
+    if (!(secs > 0)) secs = 10;
+    cd.addEventListener('submit', function (ev) {
+      if (cd.getAttribute('data-done') === '1') return;
+      ev.preventDefault();
+      var left = secs;
+      var mask = document.createElement('div');
+      mask.className = 'cd-mask';
+      mask.innerHTML = '<div class="cd-box"><div class="cd-num"></div><div class="cd-tip">倒计时结束后自动认证上网</div></div>';
+      document.body.appendChild(mask);
+      var num = mask.querySelector('.cd-num');
+      num.textContent = left;
+      var t = setInterval(function () {
+        left--;
+        if (left <= 0) { clearInterval(t); cd.setAttribute('data-done', '1'); cd.submit(); return; }
+        num.textContent = left;
+      }, 1000);
+    });
+  }
+})();
+</script>
+</body>
+</html>

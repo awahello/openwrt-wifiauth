@@ -24,11 +24,14 @@ cp "$SRC/wifiauth/files/ikcloud/client.key"    /usr/share/wifiauth/ikcloud/clien
 cp "$SRC/wifiauth/files/ikcloud/openssl.cnf"  /usr/share/wifiauth/ikcloud/openssl.cnf
 cp "$SRC/wifiauth/files/portal/cgi-bin/portal" /usr/share/wifiauth/portal/cgi-bin/portal
 cp "$SRC/wifiauth/files/portal/index.html"     /usr/share/wifiauth/portal/index.html
+cp "$SRC/wifiauth/files/portal/default.html"   /usr/share/wifiauth/portal/default.html
 cp "$SRC/wifiauth/files/portal/custom.html.example" /usr/share/wifiauth/portal/custom.html.example
+mkdir -p /usr/share/wifiauth/portal/img
+cp "$SRC/wifiauth/files/portal/img/"*.svg      /usr/share/wifiauth/portal/img/
 cp "$SRC/wifiauth/files/wifiauth.init"         /etc/init.d/wifiauth
 chmod 0755 /usr/share/wifiauth/wifiauth.sh /usr/share/wifiauth/ikcloud.sh /usr/share/wifiauth/wf_devices.sh /usr/share/wifiauth/ikrclink.lua /usr/share/wifiauth/portal/cgi-bin/portal /etc/init.d/wifiauth
 chmod 0600 /usr/share/wifiauth/ikcloud/client.key
-chmod 0644 /usr/share/wifiauth/ikcloud/client.crt /usr/share/wifiauth/ikcloud/openssl.cnf /usr/share/wifiauth/portal/index.html /usr/share/wifiauth/portal/custom.html.example
+chmod 0644 /usr/share/wifiauth/ikcloud/client.crt /usr/share/wifiauth/ikcloud/openssl.cnf /usr/share/wifiauth/portal/index.html /usr/share/wifiauth/portal/default.html /usr/share/wifiauth/portal/custom.html.example /usr/share/wifiauth/portal/img/*.svg
 
 mkdir -p /usr/share/wifiauth/portal/templates/custom
 cp "$SRC/wifiauth/files/portal/templates/custom/index.html"    /usr/share/wifiauth/portal/templates/custom/index.html

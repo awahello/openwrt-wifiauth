@@ -22,6 +22,8 @@ WF_PID_UHTTPD="$WF_TMP/uhttpd.pid"
 WF_PID_DNS="$WF_TMP/dnsmasq.pid"
 WF_PID_RC="$WF_TMP/ikrclink.pid"
 WF_LOG="$WF_TMP/wifiauth.log"
+WF_AUTHDB="$WF_TMP/authdb"          # 已认证设备记录：mac|ip|方式|用户|过期时间戳(0=永久)|主机名|认证时间
+WF_AUTH_CACHE="$WF_TMP/auth_cache"  # restart 前把 auth 集合快照存这里，start 后恢复（改配置不掉线）
 
 # ---- 小工具 ----
 wf_uci() { uci -q get "wifiauth.main.$1" 2>/dev/null; }
@@ -110,6 +112,137 @@ wf_del_auth() {
 wf_is_auth() {
 	[ -n "$1" ] || return 1
 	nft list set inet wifiauth auth 2>/dev/null | tr ',' '\n' | grep -qi -- "$1"
+}
+
+# 重设某 MAC 的认证有效期（秒；0 = 永久）：先删再按新 timeout 加回去
+wf_set_auth_ttl() {
+	local mac="$1" ttl="${2:-0}"
+	[ -n "$mac" ] || return 1
+	nft delete element inet wifiauth auth "{ $mac }" 2>/dev/null
+	if [ "$ttl" = "0" ]; then
+		nft add element inet wifiauth auth "{ $mac }" 2>/dev/null
+	else
+		nft add element inet wifiauth auth "{ $mac timeout ${ttl}s }" 2>/dev/null
+	fi
+}
+
+# DHCP 租约里的主机名（/tmp/dhcp.leases：到期时间 MAC IP 主机名 客户端ID）
+wf_lease_hostname() {
+	[ -n "$1" ] || return 0
+	awk -v m="$(printf '%s' "$1" | tr 'A-F' 'a-f')" 'tolower($2) == m && $4 != "*" { print $4; exit }' /tmp/dhcp.leases 2>/dev/null
+}
+
+# MAC → IP（先查 DHCP 租约，再查邻居表）
+wf_ip_by_mac() {
+	local ip m
+	m="$(printf '%s' "$1" | tr 'A-F' 'a-f')"
+	ip="$(awk -v m="$m" 'tolower($2) == m { print $3; exit }' /tmp/dhcp.leases 2>/dev/null)"
+	if [ -z "$ip" ]; then
+		ip="$(ip neigh show 2>/dev/null | awk -v m="$m" 'tolower($5) == m { print $1; exit }')"
+	fi
+	printf '%s' "$ip"
+}
+
+# 记一条已认证设备信息（LuCI 的「已认证设备」列表用；同一个 MAC 只留最新一条）
+wf_auth_record() {
+	local mac="$1" ip="$2" method="$3" user="$4" ttl="$5"
+	local now exp hn
+	[ -n "$mac" ] || return 0
+	mkdir -p "$WF_TMP" 2>/dev/null
+	now="$(date +%s)"
+	case "$ttl" in ''|*[!0-9]*) ttl=0 ;; esac
+	if [ "$ttl" = "0" ]; then exp=0; else exp=$((now + ttl)); fi
+	[ -n "$ip" ] || ip="$(wf_ip_by_mac "$mac")"
+	hn="$(wf_lease_hostname "$mac")"
+	if [ -f "$WF_AUTHDB" ]; then
+		grep -vi "^$mac|" "$WF_AUTHDB" > "$WF_AUTHDB.tmp" 2>/dev/null
+		mv "$WF_AUTHDB.tmp" "$WF_AUTHDB" 2>/dev/null
+	fi
+	printf '%s|%s|%s|%s|%s|%s|%s\n' "$mac" "$ip" "$method" "$user" "$exp" "$hn" "$now" >> "$WF_AUTHDB"
+}
+
+# 从 authdb 删掉某 MAC 的记录（后台取消认证时用）
+wf_auth_forget() {
+	[ -n "$1" ] && [ -f "$WF_AUTHDB" ] || return 0
+	grep -vi "^$1|" "$WF_AUTHDB" > "$WF_AUTHDB.tmp" 2>/dev/null
+	mv "$WF_AUTHDB.tmp" "$WF_AUTHDB" 2>/dev/null
+}
+
+# 改 authdb 里某 MAC 的过期时间戳（0 = 永久）
+wf_auth_set_exp() {
+	[ -n "$1" ] && [ -f "$WF_AUTHDB" ] || return 0
+	awk -F'|' -v m="$1" -v e="$2" 'BEGIN { OFS = "|" } tolower($1) == tolower(m) { $5 = e } { print }' \
+		"$WF_AUTHDB" > "$WF_AUTHDB.tmp" 2>/dev/null && mv "$WF_AUTHDB.tmp" "$WF_AUTHDB"
+}
+
+# iPhone「私有无线局域网地址」轮换（iOS 18 每两周换一次 MAC）后免重新认证：
+#   新 MAC 的 DHCP 主机名跟某个「还在认证中的」老 MAC 一样 → 把认证继承给新 MAC（沿用剩余有效期），
+#   老 MAC 从 auth 集合里删掉。开关：wifiauth.main.ios_mac_inherit（默认 1，=0 关）
+wf_try_inherit_auth() {
+	local mac="$1" ip="$2" hn old oip omethod ouser oexp ohn ots ttl now
+	[ -n "$mac" ] && [ "$(wf_uci ios_mac_inherit)" != "0" ] || return 1
+	[ -f "$WF_AUTHDB" ] || return 1
+	hn="$(wf_lease_hostname "$mac")"
+	[ -n "$hn" ] || return 1
+	now="$(date +%s)"
+	while IFS='|' read -r old oip omethod ouser oexp ohn ots; do
+		[ -n "$old" ] || continue
+		[ "$old" != "$mac" ] || continue
+		[ "$ohn" = "$hn" ] || continue
+		wf_is_auth "$old" || continue
+		ttl=0
+		case "$oexp" in ''|0|*[!0-9]*) ttl=0 ;; *) ttl=$((oexp - now)); [ "$ttl" -ge 1 ] || continue ;; esac
+		wf_add_auth "$mac" "$ttl"
+		wf_del_auth "$old"
+		wf_auth_forget "$old"
+		wf_auth_record "$mac" "$ip" "$omethod" "$ouser" "$ttl"
+		wf_log "auth inherited $old -> $mac (hostname=$hn ttl=$ttl)"
+		return 0
+	done < "$WF_AUTHDB"
+	return 1
+}
+
+# restart 前把 auth 集合（MAC + 剩余有效期）存进 auth_cache → start 后恢复，改配置/上传图片不会把大家踢下线
+wf_snapshot_auth() {
+	nft list set inet wifiauth auth 2>/dev/null | tr ',' '\n' | awk '
+	function exp2sec(s,   v) {
+		v = 0
+		if (match(s, /[0-9]+ms/)) { v += substr(s, RSTART, RLENGTH - 2) / 1000; s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH) }
+		if (match(s, /[0-9]+d/))  { v += substr(s, RSTART, RLENGTH - 1) * 86400; s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH) }
+		if (match(s, /[0-9]+h/))  { v += substr(s, RSTART, RLENGTH - 1) * 3600;  s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH) }
+		if (match(s, /[0-9]+m/))  { v += substr(s, RSTART, RLENGTH - 1) * 60;    s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH) }
+		if (match(s, /[0-9]+s/))  { v += substr(s, RSTART, RLENGTH - 1);         s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH) }
+		return int(v)
+	}
+	{
+		# 一行一个元素（tr "," "\n" 切过）：找 MAC + 后面的 expires 时长
+		if (!match($0, /[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]/)) next
+		mac = substr($0, RSTART, RLENGTH)
+		rest = substr($0, RSTART + RLENGTH)
+		if (match(rest, /expires[ \t]+[0-9]+[a-z]+/)) {
+			et = substr(rest, RSTART + 8, RLENGTH - 8)
+			gsub(/[ \t]/, "", et)
+			sec = exp2sec(et)
+			if (sec >= 1) print mac " " sec
+		} else {
+			print mac " 0"
+		}
+	}' > "$WF_AUTH_CACHE.tmp" 2>/dev/null && mv "$WF_AUTH_CACHE.tmp" "$WF_AUTH_CACHE"
+}
+
+wf_restore_auth() {
+	[ -s "$WF_AUTH_CACHE" ] || return 0
+	while read -r mac secs; do
+		[ -n "$mac" ] || continue
+		case "$mac" in *:*:*:*) ;; *) continue ;; esac
+		case "$secs" in ''|*[!0-9]*) secs=0 ;; esac
+		if [ "$secs" -gt 0 ]; then
+			nft add element inet wifiauth auth "{ $mac timeout ${secs}s }" 2>/dev/null
+		else
+			nft add element inet wifiauth auth "{ $mac }" 2>/dev/null
+		fi
+	done < "$WF_AUTH_CACHE"
+	rm -f "$WF_AUTH_CACHE"
 }
 
 # 已认证还剩多少秒（永久认证返回空）
@@ -223,6 +356,9 @@ wf_start() {
 	# 2.5) 免认证 IP / 域名白名单 → allow_ip 集合
 	wf_sync_allow
 
+	# 2.6) 恢复 restart 前快照下来的已认证设备（改配置 / 上传图片不会把在线设备踢下线）
+	wf_restore_auth
+
 	# 3) 劫持用 dnsmasq（只监听 lan_ip:dns_port，所有域名都答 lan_ip）
 	cat > "$WF_TMP/dnsmasq.conf" <<EOF
 no-resolv
@@ -286,8 +422,8 @@ case "$0" in
 	*wifiauth.sh)
 		case "$1" in
 			start)   wf_start ;;
-			stop)    wf_stop ;;
-			restart|reload) wf_stop; wf_start ;;
+			stop)    wf_stop; rm -f "$WF_AUTH_CACHE" ;;
+			restart|reload) wf_snapshot_auth; wf_stop; wf_start ;;
 			status)  wf_status ;;
 			*) echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
 		esac
