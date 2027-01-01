@@ -17,17 +17,18 @@ mkdir -p /usr/share/wifiauth/portal/cgi-bin
 cp "$SRC/wifiauth/files/wifiauth.sh"           /usr/share/wifiauth/wifiauth.sh
 cp "$SRC/wifiauth/files/wf_devices.sh"         /usr/share/wifiauth/wf_devices.sh
 cp "$SRC/wifiauth/files/portal/cgi-bin/portal" /usr/share/wifiauth/portal/cgi-bin/portal
-cp "$SRC/wifiauth/files/portal/index.html"     /usr/share/wifiauth/portal/index.html
-cp "$SRC/wifiauth/files/portal/default.html"   /usr/share/wifiauth/portal/default.html
+cp "$SRC/wifiauth/files/portal/portal.html"    /usr/share/wifiauth/portal/portal.html
 cp "$SRC/wifiauth/files/portal/custom.html.example" /usr/share/wifiauth/portal/custom.html.example
 mkdir -p /usr/share/wifiauth/portal/img
 cp "$SRC/wifiauth/files/portal/img/"*.svg      /usr/share/wifiauth/portal/img/
 cp "$SRC/wifiauth/files/wifiauth.init"         /etc/init.d/wifiauth
 chmod 0755 /usr/share/wifiauth/wifiauth.sh /usr/share/wifiauth/wf_devices.sh /usr/share/wifiauth/portal/cgi-bin/portal /etc/init.d/wifiauth
-chmod 0644 /usr/share/wifiauth/portal/index.html /usr/share/wifiauth/portal/default.html /usr/share/wifiauth/portal/custom.html.example /usr/share/wifiauth/portal/img/*.svg
+chmod 0644 /usr/share/wifiauth/portal/portal.html /usr/share/wifiauth/portal/custom.html.example /usr/share/wifiauth/portal/img/*.svg
 # 清理旧版爱快云 / 云端模板残留文件
 rm -f /usr/share/wifiauth/ikcloud.sh /usr/share/wifiauth/ikrclink.lua 2>/dev/null
 rm -rf /usr/share/wifiauth/ikcloud /usr/share/wifiauth/portal/templates 2>/dev/null
+# 旧版静态 index.html / default.html 删掉：访问 / 时交给 CGI 统一 302 跳认证页
+rm -f /usr/share/wifiauth/portal/index.html /usr/share/wifiauth/portal/default.html 2>/dev/null
 
 if [ -f /etc/config/wifiauth ]; then
 	echo "  /etc/config/wifiauth 已存在 → 保留原配置"

@@ -51,8 +51,7 @@ put wifiauth/files/wifiauth.init                  "$D/etc/init.d/wifiauth"      
 put wifiauth/files/wifiauth.config                "$D/etc/config/wifiauth"                            0644
 put wifiauth/files/wifiauth.sh                    "$D/usr/share/wifiauth/wifiauth.sh"                 0755
 put wifiauth/files/wf_devices.sh                  "$D/usr/share/wifiauth/wf_devices.sh"               0755
-put wifiauth/files/portal/index.html              "$D/usr/share/wifiauth/portal/index.html"           0644
-put wifiauth/files/portal/default.html            "$D/usr/share/wifiauth/portal/default.html"         0644
+put wifiauth/files/portal/portal.html             "$D/usr/share/wifiauth/portal/portal.html"          0644
 put wifiauth/files/portal/custom.html.example     "$D/usr/share/wifiauth/portal/custom.html.example"  0644
 put wifiauth/files/portal/cgi-bin/portal          "$D/usr/share/wifiauth/portal/cgi-bin/portal"       0755
 put wifiauth/files/portal/img/default-avatar.svg   "$D/usr/share/wifiauth/portal/img/default-avatar.svg"   0644
@@ -81,6 +80,8 @@ cat > "$C/postinst" <<'EOF'
 # 清理旧版爱快云 / 云端模板残留文件（升级安装时旧文件不会自动删）
 rm -f /usr/share/wifiauth/ikcloud.sh /usr/share/wifiauth/ikrclink.lua 2>/dev/null
 rm -rf /usr/share/wifiauth/ikcloud /usr/share/wifiauth/portal/templates 2>/dev/null
+# 旧版静态 index.html / default.html（uhttpd 会把 / 直接静态返回它们，不经过 CGI 302）→ 删掉
+rm -f /usr/share/wifiauth/portal/index.html /usr/share/wifiauth/portal/default.html 2>/dev/null
 # 配置里有认证密码 / TOTP 密钥 → 只允许 root 读
 chmod 0600 /etc/config/wifiauth 2>/dev/null
 /etc/init.d/wifiauth enable 2>/dev/null

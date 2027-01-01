@@ -15,6 +15,58 @@ local function uci_get(opt)
 	return v or ""
 end
 
+-- 读 uci 列表选项（返回数组；用游标 get_list，元素里带空格也不会被拆开）
+local function cfg_list(opt)
+	local out = {}
+	local ok, v = pcall(function()
+		local c = luci.model.uci.cursor()
+		if not c then return nil end
+		return c:get_list("wifiauth", "main", opt)
+	end)
+	if ok and type(v) == "table" then
+		for _, x in ipairs(v) do out[#out + 1] = tostring(x) end
+	end
+	return out
+end
+
+-- UTF-8 安全截断（不把中文等多字节字符切成半个；maxb 是字节数）
+local function utf8_clip(s, maxb)
+	if #s <= maxb then return s end
+	local i, n = 1, #s
+	while i <= n do
+		local b = s:byte(i)
+		local len = 1
+		if b >= 0xF0 then len = 4 elseif b >= 0xE0 then len = 3 elseif b >= 0xC0 then len = 2 end
+		if i + len - 1 > maxb then break end
+		i = i + len
+	end
+	return s:sub(1, i - 1)
+end
+
+-- 清理免认证备注：控制字符 → 空格、压缩连续空白、去首尾空白、限长（最多 120 字节 / 约 40 个汉字）
+local function clean_note(s)
+	s = tostring(s or "")
+	s = s:gsub("%c", " ")
+	s = s:gsub("%s+", " ")
+	s = s:gsub("^ ", ""):gsub(" $", "")
+	return utf8_clip(s, 120)
+end
+
+-- bypass_name 列表（每项 "mac=备注"）→ { [mac]=备注 }
+local function notes_map(list)
+	local map = {}
+	for _, ent in ipairs(list or {}) do
+		local m, n = tostring(ent):match("^([0-9a-fA-F:]+)=(.*)$")
+		if m and n and n ~= "" then map[m:lower()] = n end
+	end
+	return map
+end
+
+-- 当前配置里的免认证备注（给页面显示用：读的是已落盘的 uci 配置）
+local function bypass_notes()
+	return notes_map(cfg_list("bypass_name"))
+end
+
 -- HTML 属性转义（预览图 URL / 文本）
 local function attr(s)
 	s = tostring(s or "")
@@ -224,6 +276,52 @@ local function authed_html()
 	return h
 end
 
+-- 「免认证 MAC · 设备名称 / 备注」表：
+--   每个免认证 MAC 一行：MAC | 当前识别到的设备（DHCP 租约/ARP 的主机名 + IP）| 可编辑备注（uci bypass_name）
+--   备注输入框 name = cbid.wifiauth.main.bypass_note_<MAC 冒号换横线>，保存并应用时由 commit_handler 写入 bypass_name。
+local function bypass_html()
+	local macs = {}
+	for mac in uci_get("bypass_mac"):gmatch("%x%x:%x%x:%x%x:%x%x:%x%x:%x%x") do
+		macs[#macs + 1] = mac:lower()
+	end
+	if #macs == 0 then
+		return '<span class="wf-dim">还没有免认证 MAC：在上面「免认证 MAC」里添加，或用「选择设备加入免认证」弹窗勾选。</span>'
+	end
+	-- 当前 LAN 设备（自己写一个 mac → device 映射，避免重复名/大小写问题）
+	local devs = {}
+	for _, d in ipairs(get_devices()) do
+		local dm = tostring(d.mac or ""):lower()
+		if dm ~= "" and not devs[dm] then
+			devs[dm] = { ip = tostring(d.ip or ""), name = tostring(d.name or "") }
+		end
+	end
+	local notes = bypass_notes()
+	local h = '<table style="width:100%;border-collapse:collapse;font-size:13px">'
+		.. '<tr style="text-align:left"><th>MAC</th><th>当前识别到的设备</th><th>备注 / 设备名称（可改，保存后生效）</th></tr>'
+	for _, mac in ipairs(macs) do
+		local d = devs[mac]
+		local auto = "未识别（不在线，或设备没上报名称）"
+		if d then
+			local nm = (d.name ~= "" and d.name ~= "*") and d.name or ""
+			local ip = d.ip
+			if nm ~= "" and ip ~= "" then auto = nm .. "（" .. ip .. "）"
+			elseif nm ~= "" then auto = nm
+			elseif ip ~= "" then auto = "未命名设备（" .. ip .. "）" end
+		end
+		local san = mac:gsub(":", "-")
+		local val = notes[mac] or ""
+		local ph = (d and d.name ~= "" and d.name ~= "*" and d.name) or "如：客厅电视"
+		h = h .. '<tr>'
+			.. '<td style="font-family:monospace;white-space:nowrap">' .. attr(mac) .. '</td>'
+			.. '<td>' .. attr(auto) .. '</td>'
+			.. '<td><input type="text" name="cbid.wifiauth.main.bypass_note_' .. san .. '" value="' .. attr(val)
+			.. '" placeholder="' .. attr(ph) .. '" maxlength="40" style="width:170px" autocomplete="off"></td>'
+			.. '</tr>'
+	end
+	h = h .. '</table><div class="wf-dim" style="margin-top:6px">「备注」只用于后台辨认设备，不影响认证规则；留空保存 = 清除备注。改完点「保存并应用」生效。</div>'
+	return h
+end
+
 -- 已经免认证的 MAC 集合（弹窗里给这些设备打「已免认证」标记）
 local bypassed = {}
 for mac in uci_get("bypass_mac"):gmatch("%x%x:%x%x:%x%x:%x%x:%x%x:%x%x") do
@@ -401,6 +499,12 @@ o = s:option(DynamicList, "users", translate("用户认证 · 账号列表"),
 	translate("每行一个「账号:密码」，例：admin:123456"))
 o.rmempty = true
 
+o = s:option(Value, "userpass_timeout", translate("用户认证 · 认证有效期（秒）"),
+	translate("用「用户认证」登录成功后放行多久；默认 86400 秒 = 24 小时；0 = 永久（直到退出登录或被管理员取消认证）。留空也按 24 小时算"))
+o.default = "86400"
+o.datatype = "uinteger"
+o.rmempty = true
+
 o = s:option(Value, "trial_timeout", translate("试用认证 · 试用时长（秒）"))
 o.default = "1800"
 o.datatype = "uinteger"
@@ -459,7 +563,11 @@ o.bypassed = bypassed
 o.write = function(self, section, value) return true end
 
 o = s:option(DynamicList, "bypass_mac", translate("免认证 MAC"),
-	translate("这些 MAC 不用认证直接上网（例：aa:bb:cc:dd:ee:ff）；不在列表里又没认证的设备只能看认证页，不能用网"))
+	translate("这些 MAC 不用认证直接上网（例：aa:bb:cc:dd:ee:ff）；不在列表里又没认证的设备只能看认证页，不能用网。设备名称 / 备注写在下面表格里"))
+
+o = s:option(DummyValue, "_bypass_notes", translate("免认证 MAC · 设备名称 / 备注"))
+o.rawhtml = true
+o.value = function() return bypass_html() end
 
 -- ============================================================================
 -- 认证页图片上传的小工具（commit_handler 用）
@@ -640,6 +748,9 @@ m.commit_handler = function(self, state)
 	uci:delete("wifiauth", "main", "totp_regen")
 
 	-- ② 设备弹窗多选：选中的 MAC → bypass_mac（去重，反复保存不会越加越多）；免认证只认 MAC
+	--    note_map 是免认证 MAC 的备注表（bypass_name 列表，每项 "mac=备注"）；新勾选的设备还没备注时先用 DHCP 主机名记上
+	local note_map = notes_map(uci:get_list("wifiauth", "main", "bypass_name"))
+	local lmap = leases()
 	local picks = fv("pick_devices"):lower()
 	if picks ~= "" then
 		local macs = uci:get_list("wifiauth", "main", "bypass_mac") or {}
@@ -649,9 +760,41 @@ m.commit_handler = function(self, state)
 			if not have_mac[mac] then
 				macs[#macs + 1] = mac
 				have_mac[mac] = true
+				local lh = (lmap[mac] and lmap[mac].host) or ""
+				if lh ~= "" and (note_map[mac] or "") == "" then note_map[mac] = clean_note(lh) end
 			end
 		end
 		uci:set_list("wifiauth", "main", "bypass_mac", macs)
+	end
+
+	-- ②.5 免认证 MAC 的设备名称 / 备注：表单输入框 bypass_note_<MAC 冒号换横线> → uci list bypass_name
+	--      只保留还在 bypass_mac 里的 MAC 的备注（删掉的 MAC 备注一起清掉）；备注留空 = 清除
+	local bmacs = uci:get_list("wifiauth", "main", "bypass_mac") or {}
+	local final_macs, final_set = {}, {}
+	for _, m in ipairs(bmacs) do
+		local ml = tostring(m):lower()
+		if ml:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and not final_set[ml] then
+			final_set[ml] = true
+			final_macs[#final_macs + 1] = ml
+		end
+	end
+	for _, ml in ipairs(final_macs) do
+		local raw = luci.http.formvalue("cbid.wifiauth.main.bypass_note_" .. ml:gsub(":", "-"))
+		if raw ~= nil then
+			-- 表单里有这一行才更新；这轮刚新加的 MAC 还没有输入框 → 保留上面自动记下的备注
+			local nv = clean_note(type(raw) == "table" and raw[1] or raw)
+			if nv ~= "" then note_map[ml] = nv else note_map[ml] = nil end
+		end
+	end
+	local nlist = {}
+	for _, ml in ipairs(final_macs) do
+		local nv = note_map[ml]
+		if nv and nv ~= "" then nlist[#nlist + 1] = ml .. "=" .. clean_note(nv) end
+	end
+	if #nlist > 0 then
+		uci:set_list("wifiauth", "main", "bypass_name", nlist)
+	else
+		pcall(function() uci:delete("wifiauth", "main", "bypass_name") end)
 	end
 
 	-- ③ 清理已删除功能的遗留 uci 键（爱快云 / 免认证 IP / 公网 IP 与域名白名单 / 弹窗开关 / 旧模式与旧认证方式参数）

@@ -22,12 +22,12 @@ uninstall-on-router.sh  ← 卸干净
 | 未认证只弹认证页、不能用网 | nft 劫持 DNS(53) + HTTP(80) → 本地认证页（系统联网检测直接返回认证页 → 自动弹窗）；HTTPS(443) 直接 RST；其余转发全 drop |
 | 放行条件 | 只有 **已认证设备**（MAC 在 `auth` 集合，或三层隧道 IP 在 `auth_ip` 集合）和 **免认证 MAC**（`bypass_mac` → nft `bypass` 集合）能上网 |
 | 密码认证 | `auth_methods` 里的 `password`（一个共享密码） |
-| 用户认证 | `auth_methods` 里的 `userpass`（账号 + 密码） |
+| 用户认证 | `auth_methods` 里的 `userpass`（账号 + 密码）；**默认认证有效期 24 小时**（`userpass_timeout`，默认 86400 秒，0 = 永久） |
 | 动态验证码认证（TOTP） | `auth_methods` 里的 `totp`：后台生成密钥 + `otpauth://totp/...` 链接，门户里输验证器 App 的 6 位动态码 |
 | 试用认证 | `auth_methods` 里的 `trial`（限时 / 每台一次） |
 | 上网码认证 | `auth_methods` 里的 `voucher`（一次性卡密，用完自动从列表删） |
-| 认证有效期 | `session_timeout`（秒；0 = 永久） |
-| 免认证白名单（只认 MAC） | `bypass_mac`（nft `bypass` 集合） |
+| 认证有效期 | `session_timeout`（秒；0 = 永久）；用户认证单独用 `userpass_timeout`（默认 86400 = 24 小时） |
+| 免认证白名单（只认 MAC） | `bypass_mac`（nft `bypass` 集合）；设备名称/备注存 `bypass_name`（LuCI 里看/改，只做识别用） |
 | 认证用户列表 | `wifiauth.sh status` / `nft list set inet wifiauth auth` |
 | 认证后跳转网址 | `redirect_url` |
 
@@ -114,10 +114,11 @@ opkg install wifiauth_*.ipk luci-app-wifiauth_*.ipk
 | `lan_extra` | （空=自动） | 附加的三层接口（WireGuard / Tailscale 这类没有 MAC 的隧道，空格分隔如 `wg0 tailscale0`）。这些接口进来的客户端按 **IP** 认证（`auth_ip` 集合）。空 = 自动检测有 IPv4 的 `wg*` / `tailscale*`（不会选默认路由所在网卡）；`none` = 不处理任何隧道 |
 | `portal_port` | 18080 | 认证页端口（单独 uhttpd 实例；被占用了 start 会报错） |
 | `dns_port` | 15353 | 劫持 DNS 的端口（单独 dnsmasq 实例，只监听 lan_ip） |
-| `session_timeout` | 3600 | 认证有效期（秒）；0 = 永久 |
+| `session_timeout` | 3600 | 认证有效期（秒）；0 = 永久（密码 / 动态验证码 / 上网码等方式用） |
 | `auth_methods` | 列表 | 启用的认证方式（可多选）：`password` 密码 / `userpass` 用户 / `totp` 动态验证码 / `trial` 试用 / `voucher` 上网码；没这个字段 = 密码认证；`none` = 一个都不启用 |
 | `password` | （空） | 密码认证的密码 |
 | `users` | 列表 | 用户认证账号，每项 `账号:密码` |
+| `userpass_timeout` | 86400 | 用户认证（`userpass`）的认证有效期（秒）；**默认 86400 = 24 小时**；0 = 永久；没写或留空也按 24 小时算 |
 | `vouchers` | 列表 | 上网码认证的卡密（一次性） |
 | `trial_timeout` / `trial_once` | 1800 / 1 | 试用时长（秒）/ 每台设备是否只能试用一次 |
 | `totp_secret` | （后台自动生成） | 动态验证码（TOTP）密钥：32 位 base32（A-Z2-7）；LuCI 可重新生成；`wifiauth.sh totp` 输出 `otpauth://` 链接 |
@@ -127,6 +128,7 @@ opkg install wifiauth_*.ipk luci-app-wifiauth_*.ipk
 | `ios_mac_inherit` | 1 | iPhone 私有地址「轮换」后免重认证（按 DHCP 主机名继承认证） |
 | `redirect_url` | https://www.baidu.com | 认证成功后页面跳转 |
 | `bypass_mac` | 列表 | 免认证 MAC（唯一免认证方式；不在这里又没认证的设备只能看认证页） |
+| `bypass_name` | 列表 | 免认证 MAC 的备注 / 设备名称，每项 `mac=备注`（只给 LuCI 后台辨认设备用，`wifiauth.sh` 不读、不影响认证；LuCI 里「免认证 MAC · 设备名称 / 备注」表格可看当前识别到的设备名并编辑） |
 
 ## 6. 验证 / 排错
 
@@ -138,10 +140,12 @@ nft list set inet wifiauth auth     # 已认证的 MAC + 剩余时间
 netstat -lntup | grep -E '18080|15353'   # 两个独立实例在听
 ```
 
-- 手机连 WiFi → 应自动弹出认证页（或浏览器打开任意 http 网址会跳过来）。
+- 手机连 WiFi → 应自动弹出认证页（或浏览器打开任意 http 网址会 302 跳转到认证页 `http://<lan_ip>:<portal_port>/cgi-bin/portal`）。
 - 认证成功 → 立刻能上网；`nft list set inet wifiauth auth` 里能看到你的 MAC。
 - 想退出认证：认证成功页上的「退出登录」，或 `wifiauth.sh` 没有 logout 子命令 → 用
   `nft delete element inet wifiauth auth '{ AA:BB:CC:DD:EE:FF }'`。
+- 退出登录或被管理员「取消认证」后立刻失效（同时删 nft 集合和 authdb 记录）：再访问任何 http 网址都会 302 回认证页，必须重新认证才能上网。
+- 默认认证页底部有「iPhone 老要重新认证？」折叠小贴士：设置 → 无线局域网 → 该网络 (i) → 私有无线局域网地址改成「固定」（或关闭）。
 
 **排错**
 - 认证页打不开：看 `netstat -lntup | grep 18080`；看 `/tmp/wifiauth/wifiauth.log`。
@@ -203,10 +207,10 @@ cp /usr/share/wifiauth/portal/custom.html.example /usr/share/wifiauth/portal/cus
 
 ### 方式 B：改默认页
 
-- 默认认证页模板：`/usr/share/wifiauth/portal/default.html`（仿爱快认证模板样式：轮播图 + 头像/名称/联系方式 +
+- 默认认证页模板：`/usr/share/wifiauth/portal/portal.html`（仿爱快认证模板样式：轮播图 + 头像/名称/联系方式 +
   简介 +「选择联网方式」+ 彩色按钮）。改完直接生效；想保留默认页就复制成 `custom.html` 再改。
 - 内置默认图：`/usr/share/wifiauth/portal/img/default-{avatar,bg,carousel}.svg`
-- 0 秒跳转页：`/usr/share/wifiauth/portal/index.html`（只是 meta refresh 到 `/cgi-bin/portal`）
+- 未认证时访问 `/`（含任何网站的首页）也由 CGI 302 跳到认证页（默认模板已改名 `portal.html`，旧版静态 `index.html` / `default.html` 已删除——uhttpd 会把 `/` 自动映射到 index.html / default.html 并直接静态返回，绕开 CGI 导致不跳转）
 - 标题用 `uci wifiauth.main.page_title`（LuCI → WiFi 认证 → 页面标题）
 
 ---
@@ -219,9 +223,9 @@ LuCI → 服务 → WiFi 认证。只有本地认证一种模式，页面区块�
 |---|---|
 | 基本设置 | enabled、lan_iface（自动列网卡）、lan_extra（附加三层接口）、portal_port、dns_port、session_timeout |
 | 认证页外观 | 认证页预览链接、page_title、page_contact、page_intro、**头像/LOGO/背景图/轮播图（可上传覆盖 + 恢复默认）**、redirect_url |
-| 认证方式 | auth_methods（多选：密码 / 用户 / 动态验证码 / 试用 / 上网码）+ 各方式参数（密码、users、trial_timeout/trial_once、vouchers）+ **动态验证码（TOTP）**：显示当前密钥与 `otpauth://` 链接、totp_issuer、勾选重新生成密钥 |
+| 认证方式 | auth_methods（多选：密码 / 用户 / 动态验证码 / 试用 / 上网码）+ 各方式参数（密码、users、**userpass_timeout（用户认证有效期，默认 86400 = 24 小时）**、trial_timeout/trial_once、vouchers）+ **动态验证码（TOTP）**：显示当前密钥与 `otpauth://` 链接、totp_issuer、勾选重新生成密钥 |
 | 已认证设备 | 已认证设备表（IP / MAC / 主机名 / 认证方式 / 用户 / 剩余有效期，含三层 IP 客户端）+「取消认证」「设置过期（分钟）」+ ios_mac_inherit 开关 |
-| 免认证设置 | 选择设备加入免认证（弹窗多选）、bypass_mac |
+| 免认证设置 | 选择设备加入免认证（弹窗多选）、bypass_mac、**免认证 MAC · 设备名称 / 备注**（每个 MAC 显示当前识别到的设备名/IP，可填备注，保存到 `bypass_name`） |
 
 **「选择设备加入免认证」**：点「选择设备…」→ 弹出当前 LAN 设备列表（DHCP 租约 + ARP，IP / MAC / 名字）→
 搜索、勾选（可多选）、全选 / 清空 → 确定 → 保存并应用：自动把它的 MAC 加进 `bypass_mac`
@@ -233,12 +237,15 @@ LuCI → 服务 → WiFi 认证。只有本地认证一种模式，页面区块�
   `/etc/luci-uploads/`）→ 点「保存并应用」时 `commit_handler` 校验（jpg/png/gif/webp，按文件头认、≤2MB）→ 拷到
   `/usr/share/wifiauth/portal/img/<槽位>-<时间>.<ext>`，uci 里存 `/img/xxx`；「恢复默认 / 清空」勾上保存就回内置默认图。
 - **已认证设备**：列表来自 nft 的 `auth`（MAC）+ `auth_ip`（三层 IP）集合（真实状态）+ `/tmp/wifiauth/authdb`（IP / 方式 / 用户 / 主机名；三层客户端的 key 是 `ip:<IP>`）。
-  「取消认证」= `nft delete element ... auth { MAC }` → 设备立刻被踢下线，下次打开网页重新弹认证页；
+  「取消认证」= `nft delete element ... auth { MAC }` + 删 authdb 记录 → 设备立刻被踢下线，再访问任何 http 网址都会 302 回认证页，必须重新认证；
   「设置过期」= 重设该 MAC 的 timeout（填分钟数，0/留空 = 永久）。这两个操作**不重启服务**（只改 nft 集合）。
   `restart` 前会把 auth 集合快照到 `/tmp/wifiauth/auth_cache`、start 后恢复 → 改配置 / 上传图片不会把已认证设备全踢下线。
 - **iPhone 私有地址轮换**（`ios_mac_inherit`，默认开）：iOS 18「轮换」私有无线局域网地址后 MAC 会变 →
   新 MAC 的 DHCP 主机名如果和某个还在认证中的设备一样，自动把认证继承给新 MAC（沿用剩余有效期，老 MAC 删掉）；
   若新 MAC 的第一条请求是苹果/安卓的「有没有门户」探测，直接回 `Success` / `204` → 系统不弹认证页。
+- **免认证 MAC 的设备名称 / 备注**：`bypass_name` 列表每项 `mac=备注`；LuCI「免认证 MAC · 设备名称 / 备注」表格实时显示每个免认证 MAC 当前在 DHCP 租约 / ARP 里的设备名和 IP，旁边的备注框可改（留空保存 = 清掉备注），保存后只保留还在 `bypass_mac` 里的 MAC。用「选择设备加入免认证」弹窗新勾选的设备会自动把当前 DHCP 主机名记成备注。备注只用于后台辨认，不影响防火墙规则。
+- **iPhone 小贴士**：默认认证页底部有可折叠卡片「iPhone 老要重新认证？」，里面三步图文：设置 → 无线局域网 → 该网络 `(i)` → 私有无线局域网地址改成「固定」（或关闭）。
+- 未认证设备访问任何 http 网址 / 路由器 LuCI / 系统联网探测地址，CGI 都会 302 跳转到 `http://<lan_ip>:<portal_port>/cgi-bin/portal`（认证页本身不跳转，避免死循环）；退出登录或被「取消认证」后同样立刻恢复这种拦截。
 - 保存时 `commit_handler` 会顺手清理旧版遗留的 uci 键（`backend`、`cloud_*`、`auth_mode`、`countdown_sec`、`phone_code`、`bypass_ip`、`allow_*`、`popup_*`）。
 - 没做的：无流量超时（idle timeout）、微信连 WiFi / QQ / 微博 / 短信这类要第三方平台密钥的 OAuth 认证。
 
@@ -251,12 +258,12 @@ LuCI → 服务 → WiFi 认证。只有本地认证一种模式，页面区块�
 | 方式 | 值 | 说明 |
 |---|---|---|
 | 密码认证 | `password` | 门户里输 `password`（共享密码），比对 `uci wifiauth.main.password` |
-| 用户认证 | `userpass` | 门户里输账号 + 密码，比对 `users` 列表（`账号:密码`） |
+| 用户认证 | `userpass` | 门户里输账号 + 密码，比对 `users` 列表（`账号:密码`）；**认证有效期默认 24 小时**（`userpass_timeout`，默认 86400 秒，0 = 永久） |
 | 动态验证码 | `totp` | 门户里输 **6 位动态码**，用验证器 App（Google Authenticator 等）生成。密钥 `totp_secret`（32 位 base32，后台自动生成，LuCI 可重新生成），链接 `otpauth://totp/<issuer>:wifi?secret=<secret>&issuer=<issuer>&algorithm=SHA1&digits=6&period=30`。算法 RFC 6238：HMAC-SHA1（`openssl dgst -sha1 -mac HMAC`），30 秒一步，允许 ±1 步（±30 秒）误差；同一设备 10 分钟内连续错 8 次会暂时拒试（限流），错误提示「动态验证码不正确或已过期」 |
 | 试用认证 | `trial` | 限时试用（`trial_timeout` 秒），`trial_once=1` 时每台设备只能试用一次 |
 | 上网码认证 | `voucher` | 一次性卡密（`vouchers` 列表），用完自动删 |
 
-- 认证接口：`POST /cgi-bin/portal`，表单 `method=<方式>&pass=<值>`（TOTP 的 `pass` 是 6 位数字；`userpass` 另有 `user=<账号>`）。成功后写 nft `auth` 集合（`timeout session_timeout`）并记入 `/tmp/wifiauth/authdb`。
+- 认证接口：`POST /cgi-bin/portal`，表单 `method=<方式>&pass=<值>`（TOTP 的 `pass` 是 6 位数字；`userpass` 另有 `username=<账号>`）。成功后写 nft `auth` 集合（`timeout session_timeout`；`userpass` 用 `userpass_timeout`，默认 86400 秒 = 24 小时；`trial` 用 `trial_timeout`）并记入 `/tmp/wifiauth/authdb`。
 - 命令行查看 / 重置 TOTP：`wifiauth.sh totp` 输出当前 `otpauth://` 链接（没密钥会自动生成）；`wifiauth.sh totp-new` 重新生成密钥并输出新链接。
 - 依赖：`openssl`（TOTP HMAC 计算；OpenWrt 包 `openssl-util`，24.10 默认自带 `/usr/bin/openssl`）。
 - 已删除：一键认证（click）、倒计时认证（countdown）、手机认证（phone）；旧版 `auth_mode` / `backend` / 爱快云相关字段不再使用（保存时自动清理）。

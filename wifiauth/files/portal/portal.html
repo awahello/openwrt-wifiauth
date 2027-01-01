@@ -6,7 +6,7 @@
 <meta name="format-detection" content="telephone=no">
 <title>{{TITLE}}</title>
 <!--
-  wifiauth 本地模拟 · 默认认证页模板（仿爱快认证模板样式）
+  wifiauth 本地模拟 · 默认认证页模板（仿爱快认证模板样式；文件名 portal.html，别改成 index/default —— uhttpd 会直接静态返回它，跳过 CGI 的 302 跳转）
   占位符（CGI 会替换）：
     {{TITLE}} 页面标题/名称   {{AVATAR}} 头像地址      {{CONTACT}} 联系方式
     {{INTRO}} 简介            {{LOGO}} LOGO 图片     {{CAROUSEL}} 轮播图
@@ -70,6 +70,24 @@ body{min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC"
 .authed a.go{display:block;margin-top:12px;padding:12px;border-radius:999px;background:linear-gradient(135deg,#12b76a,#34d399);
   color:#fff;text-decoration:none;font-weight:600;box-shadow:0 8px 18px rgba(18,183,106,.25)}
 .authed .logout{display:inline-block;margin-top:12px;font-size:13px;color:#6b7280}
+/* iPhone 避免反复认证小贴士（可折叠卡片） */
+.tip{margin:16px 22px 0;border-radius:16px;background:linear-gradient(180deg,#eff6ff,#fff);border:1px solid #dbeafe;overflow:hidden;text-align:left}
+.tip summary{list-style:none;display:flex;align-items:center;gap:10px;padding:11px 12px;cursor:pointer;user-select:none}
+.tip summary::-webkit-details-marker{display:none}
+.tip .tip-ic{width:32px;height:32px;border-radius:50%;background:#dbeafe;display:flex;align-items:center;justify-content:center;font-size:17px;flex:0 0 auto}
+.tip .tip-txt{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;line-height:1.3}
+.tip .tip-txt b{font-size:13.5px;color:#1e3a8a}
+.tip .tip-txt small{font-size:11px;color:#60a5fa;margin-top:1px}
+.tip .tip-arrow{width:8px;height:8px;border-right:2px solid #3b82f6;border-bottom:2px solid #3b82f6;transform:rotate(45deg);transition:transform .2s;margin:0 4px 3px 0;flex:0 0 auto}
+.tip[open] .tip-arrow{transform:rotate(-135deg);margin-bottom:-3px}
+.tip-body{padding:10px 14px 13px;border-top:1px dashed #dbeafe}
+.tip-body p{margin:0;font-size:12.5px;line-height:1.65;color:#475569}
+.tip .steps{list-style:none;margin:10px 0 0;padding:0}
+.tip .steps li{display:flex;align-items:flex-start;gap:8px;margin:8px 0;font-size:13px;line-height:1.55;color:#1f2937}
+.tip .steps .num{flex:0 0 auto;width:20px;height:20px;border-radius:50%;background:#3b82f6;color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;margin-top:1px}
+.tip .steps b{color:#1d4ed8}
+.tip .info-i{display:inline-block;width:17px;height:17px;line-height:17px;border-radius:50%;background:#3b82f6;color:#fff;text-align:center;font-size:11px;font-weight:700;vertical-align:1px}
+.tip .tip-ok{margin-top:10px;padding:7px 10px;border-radius:10px;background:#dcfce7;color:#166534;font-size:12.5px}
 .foot{margin:18px 22px 0;text-align:center;font-size:11px;color:#9ca3af;word-break:break-all}
 </style>
 </head>
@@ -89,6 +107,22 @@ body{min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC"
     {{MSG}}
     {{AUTHED}}
     <div class="methods">{{METHODS}}</div>
+    <details class="tip">
+      <summary>
+        <span class="tip-ic" aria-hidden="true">📱</span>
+        <span class="tip-txt"><b>iPhone 老要重新认证？</b><small>改一次设置，以后不用反复认证</small></span>
+        <span class="tip-arrow" aria-hidden="true"></span>
+      </summary>
+      <div class="tip-body">
+        <p>iPhone 会定期更换 WiFi 的「私有无线局域网地址」，路由器会把它当成一台新设备，所以又弹出认证页。把它改成「固定」就好了：</p>
+        <ol class="steps">
+          <li><span class="num">1</span><span>打开手机 <b>设置</b></span></li>
+          <li><span class="num">2</span><span>进入 <b>无线局域网</b>，点已连接 WiFi 右边的 <span class="info-i">i</span> 图标</span></li>
+          <li><span class="num">3</span><span>找到 <b>私有无线局域网地址</b>，改成 <b>固定</b>（或点 <b>关闭</b>）</span></li>
+        </ol>
+        <p class="tip-ok">✅ 改完重新连接一次 WiFi 就生效，之后不会再反复要求认证。</p>
+      </div>
+    </details>
     <p class="foot">IP {{IP}} · MAC {{MAC}}</p>
   </div>
 </div>

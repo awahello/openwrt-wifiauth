@@ -39,8 +39,7 @@ define Package/wifiauth/install
 	$(INSTALL_DIR) $(1)/usr/share/wifiauth/portal/cgi-bin
 	$(INSTALL_BIN)  ./files/wifiauth.sh $(1)/usr/share/wifiauth/wifiauth.sh
 	$(INSTALL_BIN)  ./files/wf_devices.sh $(1)/usr/share/wifiauth/wf_devices.sh
-	$(INSTALL_DATA) ./files/portal/index.html $(1)/usr/share/wifiauth/portal/index.html
-	$(INSTALL_DATA) ./files/portal/default.html $(1)/usr/share/wifiauth/portal/default.html
+	$(INSTALL_DATA) ./files/portal/portal.html $(1)/usr/share/wifiauth/portal/portal.html
 	$(INSTALL_DATA) ./files/portal/custom.html.example $(1)/usr/share/wifiauth/portal/custom.html.example
 	$(INSTALL_DIR) $(1)/usr/share/wifiauth/portal/img
 	$(INSTALL_DATA) ./files/portal/img/default-avatar.svg $(1)/usr/share/wifiauth/portal/img/default-avatar.svg

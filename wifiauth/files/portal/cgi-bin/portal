@@ -2,11 +2,12 @@
 # ============================================================================
 # /usr/share/wifiauth/portal/cgi-bin/portal —— 认证页（CGI，uhttpd 调它）
 #   干三件事：显示认证页 / 校验认证（密码·账号·卡密·动态验证码…）/ 调 wf_add_auth（或三层 wf_add_auth_ip）放行
-#   uhttpd 的 -E /cgi-bin/portal 会把所有 404/403 的请求都丢到这里，
-#   所以客户端访问任何网址都会看到这个页面。
+#   uhttpd 的 -E /cgi-bin/portal 会把所有 404/403 的请求都丢到这里；
+#   未认证客户端访问任何非认证页的 HTTP 地址都会 302 跳到认证页（见下方「未认证跳转」块）。
+#   用户认证（userpass）单独有效期：uci userpass_timeout，默认 86400 秒（24 小时）。
 #
 #   全部本地认证（没有爱快云）：
-#     · 默认页：/usr/share/wifiauth/portal/default.html（仿爱快认证模板样式，
+#     · 默认页：/usr/share/wifiauth/portal/portal.html（仿爱快认证模板样式，
 #       轮播图 + 头像/名称/联系方式 + 简介 + 「选择联网方式」+ 彩色按钮）
 #     · 认证方式（auth_methods 列表，可多选，页面按顺序出按钮）：
 #         password = 密码认证（固定密码）
@@ -104,7 +105,8 @@ uri="${REQUEST_URI:-}"
 # ---- 退出登录：/cgi-bin/portal?action=logout ----
 case "$QUERY_STRING" in
 	*action=logout*)
-		if [ -n "$mac" ]; then wf_del_auth "$mac"; else wf_del_auth_ip "$ip"; fi
+		# 退出登录 / 取消认证：立刻从 nft 集合删掉（并清掉 authdb 记录）→ 必须重新认证才能上网
+		if [ -n "$mac" ]; then wf_del_auth "$mac"; wf_auth_forget "$mac"; else wf_del_auth_ip "$ip"; wf_auth_forget "ip:$ip"; fi
 		msg="已退出认证，下次上网需要重新认证"
 		msgcls="info"
 		;;
@@ -139,6 +141,11 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 				for ent in $(wf_uci users); do
 					if [ "$ent" = "$u:$p" ]; then ok=1; auth_user="$u"; break; fi
 				done
+			fi
+			if [ "$ok" = "1" ]; then
+				# 用户认证单独的有效期：默认 24 小时（86400 秒；uci userpass_timeout，0 = 永久）
+				ttl="$(wf_uci userpass_timeout)"
+				case "$ttl" in ''|*[!0-9]*) ttl=86400 ;; esac
 			fi
 			[ "$ok" = "1" ] || failmsg="账号或密码不正确" ;;
 		trial)
@@ -236,6 +243,31 @@ if [ "$inherited" = "1" ]; then
 		connectivitycheck.gstatic.com|connectivitycheck.android.com|clients3.google.com|*.gstatic.com)
 			printf 'Status: 204 No Content\r\nCache-Control: no-store\r\n\r\n'
 			exit 0 ;;
+	esac
+fi
+
+# 未认证客户端访问任何非认证页的 HTTP 地址（浏览器打开网站 / 路由器 LuCI / 系统联网探测）
+# 一律 302 跳转到认证页（http://<lan_ip>:<portal_port>/cgi-bin/portal），地址栏也变成认证页地址。
+# 说明：POST 表单（提交认证）、/cgi-bin/portal 本身不跳转，避免死循环；已认证设备不受影响；HTTPS 仍由 nft RST 拦截。
+req_path="${uri%%\?*}"
+[ -n "$req_path" ] || req_path="/cgi-bin/portal"
+if [ "$authed" != "1" ] && [ -n "$portal_base" ] && [ "$REQUEST_METHOD" != "POST" ] && [ "$req_path" != "/cgi-bin/portal" ]; then
+	case "$QUERY_STRING" in
+		*action=logout*) ;;
+		*)
+			printf 'Status: 302 Found\r\n'
+			printf 'Location: %s/cgi-bin/portal\r\n' "$portal_base"
+			printf 'Cache-Control: no-store, no-cache\r\n'
+			printf 'Pragma: no-cache\r\n'
+			printf 'Content-Type: text/html; charset=utf-8\r\n\r\n'
+			printf '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+			printf '<meta name="viewport" content="width=device-width,initial-scale=1">'
+			printf '<meta http-equiv="refresh" content="0;url=%s/cgi-bin/portal">' "$portal_base"
+			printf '<title>WiFi 认证</title></head><body style="font-family:sans-serif;padding:24px;text-align:center">'
+			printf '<p>请先完成 WiFi 认证才能上网</p>'
+			printf '<p><a href="%s/cgi-bin/portal">点击进入认证页面</a></p></body></html>' "$portal_base"
+			exit 0
+			;;
 	esac
 fi
 
@@ -384,7 +416,7 @@ contact_h="$(html_text "$contact")"
 redir_s="$(safe_url "$redir")"
 [ -n "$redir_s" ] || redir_s="https://www.baidu.com"
 
-# ---- 渲染模板（default.html / custom.html 共用，占位符替换） ----
+# ---- 渲染模板（portal.html / custom.html 共用，占位符替换） ----
 render_tpl() {
 	WF_T_TITLE="$title_h" WF_T_MAC="$mac_h" WF_T_IP="$ip_h" \
 	WF_T_MSG="$msg_html" WF_T_FORM="$form_html" WF_T_AUTHED="$authed_html" WF_T_REMAIN="$remtxt" \
@@ -435,12 +467,14 @@ if [ -s "$PORTAL_DIR/custom.html" ]; then
 fi
 
 # ---- 默认页（仿爱快认证模板样式） ----
-if [ -f "$PORTAL_DIR/default.html" ]; then
-	render_tpl "$PORTAL_DIR/default.html"
+# 注意文件名不能叫 index.html / default.html：uhttpd 会把目录请求 / 直接静态返回它们，
+# 那样访问 / 就不会走这里的 302 跳转；portal.html 不在 uhttpd 的索引文件名单里 → / 会落到 CGI。
+if [ -f "$PORTAL_DIR/portal.html" ]; then
+	render_tpl "$PORTAL_DIR/portal.html"
 	exit 0
 fi
 
-# 兜底（default.html 丢了）：最简页面
+# 兜底（portal.html 丢了）：最简页面
 printf '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
 printf '<title>%s</title><body style="font-family:sans-serif;padding:24px">' "$title_h"
 printf '<h2>%s</h2>' "$title_h"
