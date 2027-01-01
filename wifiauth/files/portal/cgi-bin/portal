@@ -44,6 +44,17 @@ carousel="$(wf_uci carousel)"
 backend="$(wf_uci backend)"; [ -n "$backend" ] || backend="local"
 mode="$(wf_uci auth_mode)"; [ -n "$mode" ] || mode="password"
 
+# 认证页的绝对地址（http://<lan_ip>:<portal_port>）：
+#   「退出登录」必须用绝对地址 —— 认证通过后 DNS 劫持和 80 端口劫持都失效了，
+#   页面里写相对路径 /cgi-bin/portal?action=logout 会被浏览器解析成原网站（如 http://example.com/cgi-bin/...），
+#   请求直接打到真实网站，退不了认证。用绝对地址直连本插件 uhttpd（认证后已放行，能到）。
+portal_port="$(wf_uci portal_port)"; [ -n "$portal_port" ] || portal_port=18080
+case "$portal_port" in *[!0-9]*) portal_port=18080 ;; esac
+lan_iface_cfg="$(wf_uci lan_iface)"; [ -n "$lan_iface_cfg" ] || lan_iface_cfg=br-lan
+lan_ip="$(wf_lan_ip "$lan_iface_cfg")"
+portal_base=""
+case "$lan_ip" in *[!0-9.]*|'') portal_base="" ;; *) portal_base="http://$lan_ip:$portal_port" ;; esac
+
 msg=""
 msgcls=""
 
@@ -310,7 +321,10 @@ if [ "$authed" = "1" ]; then
 	if [ -n "$rem" ]; then remtxt="有效期还剩 ${rem}"; else remtxt="长期有效"; fi
 	redir_s="$(safe_url "$redir")"
 	[ -n "$redir_s" ] || redir_s="#"
-	authed_html="<div class=\"authed\"><div class=\"ok\">✅ 已认证，可以上网了（${remtxt}）</div><a class=\"go\" href=\"${redir_s}\">继续上网 →</a><div><a class=\"logout\" href=\"/cgi-bin/portal?action=logout\">退出登录</a></div></div>"
+	# 退出登录链接：优先绝对地址（认证后相对地址会被解析到原网站，打不到本认证页）；拿不到 lan_ip 时退回相对地址
+	logout_href="${portal_base}/cgi-bin/portal?action=logout"
+	[ -n "$portal_base" ] || logout_href="/cgi-bin/portal?action=logout"
+	authed_html="<div class=\"authed\"><div class=\"ok\">✅ 已认证，可以上网了（${remtxt}）</div><a class=\"go\" href=\"${redir_s}\">继续上网 →</a><div><a class=\"logout\" href=\"${logout_href}\">退出登录</a></div></div>"
 fi
 
 # ---- 外观：头像 / 背景 / LOGO / 轮播图 ----

@@ -73,12 +73,21 @@ wf_mac_by_ip() {
 }
 
 # ---- nft 规则 ----
-# 只建自己的表；prerouting 用 dstnat - 10（比 fw4 的 dstnat 早 10），forward 用 filter - 10
+# 只建自己的表；三条链，按优先级从早到晚：
+#   1) early（filter hook prerouting priority raw - 10 = -310）：未认证流量的「总闸」，比 OpenClash 的
+#      mangle TPROXY(-150)、nat REDIRECT(-100) 和我们要用的 dstnat(-110) 都早 —— 未认证的 br-lan/隧道
+#      客户端只放行 DHCP、DNS(53)、HTTP(80)、认证页端口，其余全部丢弃（443 回 tcp reset）。
+#      为什么需要它：OpenClash 的 iptables nat PREROUTING 会把未认证客户端去外网的 TCP(443 等) REDIRECT
+#      到本机 mihomo(7892) —— 包进了 INPUT 不再走 forward，本表 forward 里的「443 reject / drop」拦不住，
+#      实测未认证客户端能直接打开 https://example.com。加了这个前置链，未认证流量根本到不了 OpenClash。
+#      已认证 / 免认证 / allow_ip 白名单的流量在 early 里直接 return，后面 OpenClash 照常工作。
+#   2) prerouting（nat hook priority dstnat - 10 = -110）：DNS 53 → dns_port、HTTP 80 → portal_port 劫持。
+#   3) forward（filter hook priority filter - 10 = -10）：兜底拦截（正常已被 early 拦掉，留作双保险）。
 #   lan_iface（二层，有 MAC）：按 ether saddr 查 auth / bypass 集合
 #   extra 里的三层接口（wg0 / tailscale0，没有 MAC）：按 ip saddr 查 auth_ip / bypass_ip 集合（只处理 IPv4）
 wf_gen_nft() {
 	local iface="$1" dns_port="$2" portal_port="$3" tmo="$4" extra="$5" lan_ip="$6"
-	local auth_set ip_auth_set x pre_l3 fwd_l3
+	local auth_set ip_auth_set x pre_l3 fwd_l3 early_l3
 	if [ "$tmo" = "0" ]; then
 		auth_set='	set auth {
 		type ether_addr
@@ -103,6 +112,7 @@ wf_gen_nft() {
 	#   —— wg0 的地址在隧道网段里（如 192.168.10.1），而认证用的 dnsmasq 只监听 lan_ip:15353 → 会 Connection refused）
 	pre_l3=""
 	fwd_l3=""
+	early_l3=""
 	for x in $extra; do
 		pre_l3="$pre_l3
 		meta nfproto ipv4 iifname \"$x\" ip saddr @auth_ip return
@@ -117,6 +127,18 @@ wf_gen_nft() {
 		meta nfproto ipv4 iifname \"$x\" ip daddr @allow_ip return
 		meta nfproto ipv4 iifname \"$x\" tcp dport 443 reject with tcp reset
 		meta nfproto ipv4 iifname \"$x\" drop"
+		early_l3="$early_l3
+		meta nfproto ipv4 iifname \"$x\" ip saddr @auth_ip return
+		meta nfproto ipv4 iifname \"$x\" ip saddr @bypass_ip return
+		meta nfproto ipv4 iifname \"$x\" ip daddr @allow_ip return
+		meta nfproto ipv4 iifname \"$x\" udp dport 53 return
+		meta nfproto ipv4 iifname \"$x\" tcp dport 53 return
+		meta nfproto ipv4 iifname \"$x\" tcp dport 80 return
+		meta nfproto ipv4 iifname \"$x\" ip daddr $lan_ip tcp dport $portal_port return
+		meta nfproto ipv4 iifname \"$x\" ip daddr $lan_ip udp dport $dns_port return
+		meta nfproto ipv4 iifname \"$x\" ip daddr $lan_ip tcp dport $dns_port return
+		meta nfproto ipv4 iifname \"$x\" tcp dport 443 reject with tcp reset
+		iifname \"$x\" drop"
 	done
 	cat > "$WF_TMP/rules.nft" <<EOF
 table inet wifiauth {
@@ -130,6 +152,26 @@ ${ip_auth_set}
 	}
 	set allow_ip {
 		type ipv4_addr
+	}
+	chain early {
+		type filter hook prerouting priority raw - 10; policy accept;
+		iifname "$iface" ether saddr @auth return
+		iifname "$iface" ether saddr @bypass return
+		iifname "$iface" meta nfproto ipv4 ip daddr @allow_ip return
+		iifname "$iface" meta nfproto ipv4 ip saddr @auth_ip return
+		iifname "$iface" meta nfproto ipv4 ip saddr @bypass_ip return
+		iifname "$iface" meta nfproto ipv4 ip daddr 255.255.255.255 udp dport 67 return
+		iifname "$iface" meta nfproto ipv4 ip daddr $lan_ip udp dport 67 return
+		iifname "$iface" meta nfproto ipv4 udp dport 53 return
+		iifname "$iface" meta nfproto ipv4 tcp dport 53 return
+		iifname "$iface" meta nfproto ipv4 tcp dport 80 return
+		iifname "$iface" meta nfproto ipv4 ip daddr $lan_ip tcp dport $portal_port return
+		iifname "$iface" meta nfproto ipv4 ip daddr $lan_ip udp dport $dns_port return
+		iifname "$iface" meta nfproto ipv4 ip daddr $lan_ip tcp dport $dns_port return
+		iifname "$iface" meta l4proto ipv6-icmp return
+		iifname "$iface" meta nfproto ipv6 udp dport { 546, 547 } return
+		iifname "$iface" meta nfproto ipv4 tcp dport 443 reject with tcp reset
+		iifname "$iface" drop${early_l3}
 	}
 	chain prerouting {
 		type nat hook prerouting priority dstnat - 10; policy accept;
@@ -511,6 +553,9 @@ wf_start() {
 	wf_restore_auth
 
 	# 3) 劫持用 dnsmasq（只监听 lan_ip:dns_port，所有域名都答 lan_ip）
+	#    local=/#/：其他查询类型（尤其是 AAAA）回 NODATA，不能回 REFUSED —— dnsmasq 2.91 在 no-resolv 下对 AAAA
+	#    默认回 REFUSED，musl/curl、手机解析器会把 AAAA 的 REFUSED 当成整次解析失败 → 域名打不开、认证页弹不出来。
+	#    （filter-AAAA 只过滤上游应答，对本地 address= 生成的应答无效，实测仍 REFUSED）
 	cat > "$WF_TMP/dnsmasq.conf" <<EOF
 no-resolv
 no-hosts
@@ -518,6 +563,7 @@ bind-interfaces
 listen-address=$lan_ip
 port=$dns_port
 address=/#/$lan_ip
+local=/#/
 cache-size=0
 log-facility=/dev/null
 EOF

@@ -49,6 +49,17 @@ uninstall-on-router.sh  ← 卸干净
 同一个流程，但按 **源 IP** 匹配 `auth_ip` / `bypass_ip` 集合；认证页认证成功后写 `nft add element inet wifiauth auth_ip { IP timeout 3600s }`。
 （不处理这些接口的话，走隧道连到路由器的客户端会绕过认证，直接看到 `192.168.1.1` 的 LuCI 登录页，而不是认证页。）
 
+**nft 表 `inet wifiauth` 的三条链**（只做自己的事，其余包一律 `return`）：
+
+| 链 | 挂载点 | 作用 |
+|---|---|---|
+| `early` | `filter prerouting priority raw - 10`（最早，在 OpenClash / mihomo 的 mangle TPROXY、nat REDIRECT 之前） | 已认证/白名单 `return`；未认证只放行 DHCP / DNS(53) / HTTP(80) / 认证页端口 / ICMPv6 / DHCPv6，其余 IPv4 `tcp dport 443 reject`（回 RST）+ `drop`，IPv6（除 ICMPv6、DHCPv6）直接 `drop` |
+| `prerouting` | `nat prerouting priority dstnat - 10` | DNS 53 → 本机 dnsmasq（`<lan_ip>:<dns_port>`）；HTTP 80 → 本机 uhttpd（`<lan_ip>:<portal_port>`） |
+| `forward` | `filter forward priority filter - 10` | 兜底（非本地转发流量：443 RST、其余丢弃） |
+
+- 为什么 `early` 要放在 `raw - 10`：OpenClash（fake-ip 模式）会在 mangle/nat 里把未认证客户端的 TCP 443 也 REDIRECT/TPROXY 到 mihomo（7892/7895），包根本到不了后面的规则，结果 HTTPS 没被拦反而能通（或看到 LuCI）。放到最前面先拦掉，已认证设备则 `return` 继续交给 OpenClash，行为和装插件前完全一样。
+- DNS 劫持用的私有 dnsmasq 配置带 `local=/#/`：A 查询答 `lan_ip`，AAAA 查询答 NODATA（空）。不这样做的话 `no-resolv` 会对 AAAA 回 REFUSED，musl/curl 以及部分手机系统会直接判定「域名解析失败」，认证页都打不开。
+
 ## 3. 为什么「不影响 OpenWrt 别的功能和网络」
 
 1. **只建自己的 nft 表 `inet wifiauth`**，绝不改 `inet fw4` 的表/规则；fw4 reload 也不会动它。
@@ -56,7 +67,7 @@ uninstall-on-router.sh  ← 卸干净
 3. 已认证 / 白名单设备用 **`return`**（不是 accept）→ 包继续走 fw4 原本的规则，**不会绕过防火墙**。
 4. 认证页是**单独的 uhttpd 实例**（`:18080`），不碰 LuCI 的 uhttpd（80/443）；劫持 DNS 是**单独的 dnsmasq 实例**（`lan_ip:15353`），不改主 dnsmasq 配置。
 5. 不修改 `/etc/config/network`、`/etc/config/firewall`、`/etc/config/dhcp`。
-6. 优先级：nat 链 `dstnat - 10`、filter 链 `filter - 10` → 都在 fw4 的链之前跑，但只做自己的事。
+6. 优先级：filter `raw - 10`（early）、nat `dstnat - 10`（prerouting）、filter `filter - 10`（forward）→ 都在 fw4 / OpenClash 的链之前跑，但只做自己的事。
 7. **stop 即恢复**：`/etc/init.d/wifiauth stop` 会 `nft delete table inet wifiauth` + 杀掉两个独立进程 → 网络立刻回到没装过的样子。
 8. 默认 `enabled=0`：装完不启用，什么都不做。
 9. `uninstall-on-router.sh` 把文件全删干净，不留残余。
@@ -185,7 +196,10 @@ cp /usr/share/wifiauth/portal/custom.html.example /usr/share/wifiauth/portal/cus
 | `{{METHODS}}` | 认证方式按钮 + 表单（按 `auth_methods` 生成，仿爱快认证模板的彩色圆角按钮） |
 
 **硬性要求**：表单必须 `method="post" action="/cgi-bin/portal"`；密码/卡密输入框 `name="pass"`；
-退出登录链接 `/cgi-bin/portal?action=logout`。
+退出登录链接要在模板里写**绝对地址** `http://<lan_ip>:<portal_port>/cgi-bin/portal?action=logout`（`<lan_ip>` 即路由器 LAN IP，
+如 `192.168.1.1`，端口即 `portal_port`，默认 `18080`）。不能写相对路径 `/cgi-bin/portal?action=logout`：
+认证通过后劫持已撤销，页面若还停在原网址（如 `http://example.com/cgi-bin/portal`），相对路径会被浏览器解析到
+`http://example.com/cgi-bin/portal`，退出登录就失效了。用 `{{AUTHED}}` 占位符的模板无需关心，CGI 已自动生成绝对地址。
 
 ### 方式 B：改默认页
 

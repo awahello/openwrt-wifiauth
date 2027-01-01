@@ -31,7 +31,8 @@
   硬性要求（不然认证不工作）：
     · 表单必须 POST 到 /cgi-bin/portal
     · 密码/卡密输入框的 name 必须是 pass
-    · 退出登录链接：/cgi-bin/portal?action=logout
+    · 退出登录链接：要写绝对地址 http://<路由器LAN IP>:<portal_port>/cgi-bin/portal?action=logout
+      （认证后劫持已撤销，相对路径会被解析到原网站而失效；用 {{AUTHED}} 占位符则由 CGI 自动生成绝对地址）
   ============================================================
 -->
 <html lang="zh-CN">
