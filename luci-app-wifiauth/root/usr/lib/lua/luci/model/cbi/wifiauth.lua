@@ -103,7 +103,23 @@ local function nft_auth_list()
 	return list
 end
 
+-- 三层（IP）已认证客户端：nft 的 auth_ip 集合（wg0 / tailscale0 这类没有 MAC 的隧道接口进来的设备）
+local function nft_auth_ip_list()
+	local list, seen = {}, {}
+	local out = luci.sys.exec("nft list set inet wifiauth auth_ip 2>/dev/null") or ""
+	local body = out:match("elements%s*=%s*{(.*)}") or ""
+	for piece in body:gmatch("[^,]+") do
+		local ip = piece:match("^%s*(%d+%.%d+%.%d+%.%d+)")
+		if ip and not seen[ip] then
+			seen[ip] = true
+			list[#list + 1] = { ip = ip, exp = piece:match("expires%s+([0-9a-zA-Z]+)") or "" }
+		end
+	end
+	return list
+end
+
 -- /tmp/wifiauth/authdb：mac|ip|方式|用户|过期时间戳(0=永久)|主机名|认证时间
+--   （三层客户端的 key 是 "ip:<IP>"，见 portal CGI 的 wf_client_pass）
 local function authdb()
 	local db = {}
 	local f = io.open("/tmp/wifiauth/authdb", "r")
@@ -134,8 +150,8 @@ local function leases()
 end
 
 local function authed_html()
-	local list = nft_auth_list()
-	if #list == 0 then
+	local list, iplist = nft_auth_list(), nft_auth_ip_list()
+	if #list == 0 and #iplist == 0 then
 		return '<span class="wf-dim">当前没有已认证的设备（认证页认证成功的设备会出现在这里，可取消认证 / 单独设置过期时间）</span>'
 	end
 	local db, ls = authdb(), leases()
@@ -143,17 +159,21 @@ local function authed_html()
 		["password"] = "密码认证", userpass = "用户认证", click = "一键认证",
 		trial = "试用认证", countdown = "倒计时认证", phone = "手机认证", voucher = "上网码认证", ikuai = "爱快兼容"
 	}
+	-- authdb 里一条记录的「认证方式 · 用户」显示文字
+	local function who_label(d)
+		local ml = method_label[d.method or ""] or (d.method or "")
+		if d.user and d.user ~= "" then return (ml ~= "" and (ml .. " · ") or "") .. d.user end
+		return ml ~= "" and ml or "-"
+	end
 	local h = '<table style="width:100%;border-collapse:collapse;font-size:13px">'
 		.. '<tr style="text-align:left"><th>IP</th><th>MAC / 主机名</th><th>认证方式 / 用户</th><th>剩余有效期</th><th>操作</th></tr>'
+	-- 二层（br-lan）已认证设备：按 MAC
 	for _, e in ipairs(list) do
 		local d = db[e.mac] or {}
 		local l = ls[e.mac] or {}
 		local ip = (d.ip and d.ip ~= "" and d.ip) or l.ip or "-"
 		local host = (d.host and d.host ~= "" and d.host) or l.host or ""
-		local ml = method_label[d.method or ""] or (d.method or "")
-		local who = ml
-		if d.user and d.user ~= "" then who = (ml ~= "" and (ml .. " · ") or "") .. d.user end
-		if who == "" then who = "-" end
+		local who = who_label(d)
 		local rem = (e.exp ~= "" and e.exp) or "永久"
 		local san = e.mac:gsub(":", "-")
 		local del_btn = '<button type="submit" class="btn cbi-button cbi-button-remove" name="cbid.wifiauth.main.auth_op" value="del|' .. e.mac
@@ -163,6 +183,24 @@ local function authed_html()
 		h = h .. '<tr>'
 			.. '<td>' .. attr(ip) .. '</td>'
 			.. '<td>' .. attr(e.mac) .. (host ~= "" and ('<div class="wf-dim">' .. attr(host) .. '</div>') or '') .. '</td>'
+			.. '<td>' .. attr(who) .. '</td>'
+			.. '<td>' .. attr(rem) .. '</td>'
+			.. '<td>' .. del_btn .. ' ' .. set_btn .. '</td>'
+			.. '</tr>'
+	end
+	-- 三层（IP）已认证设备：wg0 / tailscale0 这类隧道接口进来、没有 MAC 的客户端（authdb key = "ip:<IP>"）
+	for _, e in ipairs(iplist) do
+		local d = db["ip:" .. e.ip] or {}
+		local who = who_label(d)
+		local rem = (e.exp ~= "" and e.exp) or "永久"
+		local san = "ip_" .. e.ip:gsub("%.", "-")
+		local del_btn = '<button type="submit" class="btn cbi-button cbi-button-remove" name="cbid.wifiauth.main.auth_op" value="delip|' .. e.ip
+			.. '" onclick="return confirm(\'确定取消该设备的认证？取消后它需要重新打开认证页认证\')">取消认证</button>'
+		local set_btn = '<input type="text" name="cbid.wifiauth.main.auth_min_' .. san .. '" placeholder="分钟" style="width:52px" inputmode="numeric"> '
+			.. '<button type="submit" class="btn cbi-button" name="cbid.wifiauth.main.auth_op" value="setip|' .. e.ip .. '">设置过期</button>'
+		h = h .. '<tr>'
+			.. '<td>' .. attr(e.ip) .. '</td>'
+			.. '<td><span class="wf-dim">三层客户端（隧道）</span></td>'
 			.. '<td>' .. attr(who) .. '</td>'
 			.. '<td>' .. attr(rem) .. '</td>'
 			.. '<td>' .. del_btn .. ' ' .. set_btn .. '</td>'
@@ -216,6 +254,12 @@ o.default = "br-lan"
 for _, n in ipairs(ifaces) do o:value(n) end
 if #ifaces == 0 then o:value("br-lan") end
 o.rmempty = false
+
+-- 三层隧道接口（wg0 / tailscale0 …）：这类客户端没有 MAC，按 IP 认证
+-- 留空 = 自动检测（有 IPv4 的 wg* / tailscale*，不选默认路由网卡）；none = 不处理任何隧道
+o = s:option(Value, "lan_extra", translate("附加三层接口（WG / Tailscale 隧道）"),
+	translate("留空 = 自动（有 IPv4 的 wg* / tailscale*；wg 当 WAN 用时不会选它）；填接口名（空格分隔，如 wg0）只处理这些；填 none = 不处理隧道。不填的后果：走隧道连到路由器的客户端（如 WireGuard 对端）绕过认证，直接看到 OpenWrt 登录页。"))
+o.rmempty = true
 
 o = s:option(Value, "portal_port", translate("认证页端口"))
 o.default = "18080"
@@ -492,6 +536,11 @@ o.write = function(self, section, value) return true end
 o = s:option(DynamicList, "bypass_mac", translate("免认证 MAC"),
 	translate("这些 MAC 不用认证直接上网（例：aa:bb:cc:dd:ee:ff）"))
 
+o = s:option(DynamicList, "bypass_ip", translate("免认证 IP（三层客户端）"),
+	translate("这些 IP 从隧道（wg0 / tailscale0）进来时不用认证、直接放行（例：192.168.10.2，WireGuard 对端）；br-lan 上的设备还是按 MAC 免认证"))
+o.datatype = "ip4addr"
+o.rmempty = true
+
 o = s:option(DynamicList, "allow_ip", translate("公网 IP 白名单"),
 	translate("这些 IP 不认证也能访问"))
 
@@ -619,23 +668,41 @@ m.commit_handler = function(self, state)
 		uci:delete("wifiauth", "main", k)
 	end
 
-	-- ⓪.6 「已认证设备」列表里的操作：取消认证 / 设置过期时间（auth_op = del|MAC 或 set|MAC）
-	--      这些操作只动 nft 的 auth 集合 + authdb，不改配置 → 不触发重启（重启会把别的设备踢掉）
+	-- ⓪.6 「已认证设备」列表里的操作：取消认证 / 设置过期时间
+	--      二层（MAC）：auth_op = del|MAC / set|MAC，输入框 auth_min_<mac 冒号换横线>
+	--      三层（IP，wg0/tailscale0 隧道客户端）：auth_op = delip|IP / setip|IP，输入框 auth_min_ip_<IP 点换横线>
+	--      这些操作只动 nft 的 auth / auth_ip 集合 + authdb，不改配置 → 不触发重启（重启会把别的设备踢掉）
 	local op = fv("auth_op")
-	local op_kind, op_mac = op:match("^(%a+)|([0-9a-fA-F:]+)$")
-	if op_kind and op_mac then
-		op_mac = op_mac:lower()
-		if op_kind == "del" then
-			luci.sys.call(". /usr/share/wifiauth/wifiauth.sh; wf_del_auth '" .. op_mac .. "'; wf_auth_forget '" .. op_mac .. "'; wf_log 'LuCI deauth " .. op_mac .. "'")
-		elseif op_kind == "set" then
-			local san = op_mac:gsub(":", "-")
-			local mins = tonumber(fv("auth_min_" .. san)) or 0
-			if mins < 0 then mins = 0 end
-			if mins > 525600 then mins = 525600 end   -- 最多 1 年
-			local secs = mins * 60
-			local exp = (secs > 0) and (os.time() + secs) or 0
-			luci.sys.call(". /usr/share/wifiauth/wifiauth.sh; wf_set_auth_ttl '" .. op_mac .. "' '" .. secs
-				.. "'; wf_auth_set_exp '" .. op_mac .. "' '" .. exp .. "'; wf_log 'LuCI set ttl " .. op_mac .. " " .. secs .. "s'")
+	local op_kind, op_arg = op:match("^(%a+)|([0-9a-fA-F:.]+)$")
+	if op_kind and op_arg then
+		if (op_kind == "del" or op_kind == "set") and op_arg:match("^[0-9a-fA-F:]+$") then
+			local mac = op_arg:lower()
+			if op_kind == "del" then
+				luci.sys.call(". /usr/share/wifiauth/wifiauth.sh; wf_del_auth '" .. mac .. "'; wf_auth_forget '" .. mac .. "'; wf_log 'LuCI deauth " .. mac .. "'")
+			else
+				local san = mac:gsub(":", "-")
+				local mins = tonumber(fv("auth_min_" .. san)) or 0
+				if mins < 0 then mins = 0 end
+				if mins > 525600 then mins = 525600 end   -- 最多 1 年
+				local secs = mins * 60
+				local exp = (secs > 0) and (os.time() + secs) or 0
+				luci.sys.call(". /usr/share/wifiauth/wifiauth.sh; wf_set_auth_ttl '" .. mac .. "' '" .. secs
+					.. "'; wf_auth_set_exp '" .. mac .. "' '" .. exp .. "'; wf_log 'LuCI set ttl " .. mac .. " " .. secs .. "s'")
+			end
+		elseif (op_kind == "delip" or op_kind == "setip") and op_arg:match("^%d+%.%d+%.%d+%.%d+$") then
+			local ip = op_arg
+			if op_kind == "delip" then
+				luci.sys.call(". /usr/share/wifiauth/wifiauth.sh; wf_del_auth_ip '" .. ip .. "'; wf_auth_forget 'ip:" .. ip .. "'; wf_log 'LuCI deauth ip " .. ip .. "'")
+			else
+				local san = "ip_" .. ip:gsub("%.", "-")
+				local mins = tonumber(fv("auth_min_" .. san)) or 0
+				if mins < 0 then mins = 0 end
+				if mins > 525600 then mins = 525600 end
+				local secs = mins * 60
+				local exp = (secs > 0) and (os.time() + secs) or 0
+				luci.sys.call(". /usr/share/wifiauth/wifiauth.sh; wf_set_auth_ip_ttl '" .. ip .. "' '" .. secs
+					.. "'; wf_auth_set_exp 'ip:" .. ip .. "' '" .. exp .. "'; wf_log 'LuCI set ip ttl " .. ip .. " " .. secs .. "s'")
+			end
 		end
 	end
 

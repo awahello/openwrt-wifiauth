@@ -45,10 +45,14 @@ uninstall-on-router.sh  ← 卸干净
 到期后 nft 集合元素自动过期消失 → 又回到未认证
 ```
 
+**三层（L3）隧道客户端**（WireGuard / Tailscale 对端，`lan_extra` 里的接口，如 `wg0`）没有 MAC：
+同一个流程，但按 **源 IP** 匹配 `auth_ip` / `bypass_ip` 集合；认证页认证成功后写 `nft add element inet wifiauth auth_ip { IP timeout 3600s }`。
+（不处理这些接口的话，走隧道连到路由器的客户端会绕过认证，直接看到 `192.168.1.1` 的 LuCI 登录页，而不是认证页。）
+
 ## 3. 为什么「不影响 OpenWrt 别的功能和网络」
 
 1. **只建自己的 nft 表 `inet wifiauth`**，绝不改 `inet fw4` 的表/规则；fw4 reload 也不会动它。
-2. 所有规则都带 `iifname "<lan_iface>"`（默认 `br-lan`）→ 只影响从 LAN 口进来的包，WAN、其它 VLAN、其它接口一点不碰。
+2. 所有规则都带 `iifname "<lan_iface>"`（默认 `br-lan`）或 `iifname "<lan_extra 里的接口>"`（默认只有 wg* / tailscale* 这类有 IPv4 的隧道，且不会选默认路由所在网卡）→ 只影响从 LAN 口 / 配置的隧道进来的包，WAN、其它 VLAN、其它接口一点不碰。
 3. 已认证 / 白名单设备用 **`return`**（不是 accept）→ 包继续走 fw4 原本的规则，**不会绕过防火墙**。
 4. 认证页是**单独的 uhttpd 实例**（`:18080`），不碰 LuCI 的 uhttpd（80/443）；劫持 DNS 是**单独的 dnsmasq 实例**（`lan_ip:15353`），不改主 dnsmasq 配置。
 5. 不修改 `/etc/config/network`、`/etc/config/firewall`、`/etc/config/dhcp`。
@@ -90,6 +94,7 @@ opkg install wifiauth_*.ipk luci-app-wifiauth_*.ipk
 |---|---|---|
 | `enabled` | 0 | 总开关 |
 | `lan_iface` | br-lan | 只对这个接口进来的客户端生效 |
+| `lan_extra` | （空=自动） | 附加的三层接口（WireGuard / Tailscale 这类没有 MAC 的隧道，空格分隔如 `wg0 tailscale0`）。这些接口进来的客户端按 **IP** 认证（`auth_ip` / `bypass_ip` 集合）。空 = 自动检测有 IPv4 的 `wg*` / `tailscale*`（不会选默认路由所在网卡）；`none` = 不处理任何隧道 |
 | `portal_port` | 18080 | 认证页端口（单独 uhttpd 实例；被占用了 start 会报错） |
 | `dns_port` | 15353 | 劫持 DNS 的端口（单独 dnsmasq 实例，只监听 lan_ip） |
 | `session_timeout` | 3600 | 认证有效期（秒）；0 = 永久 |
@@ -110,6 +115,7 @@ opkg install wifiauth_*.ipk luci-app-wifiauth_*.ipk
 | `cloud_gwid` | （空） | （爱快云认证）设备 GWID，绑定时自动生成 |
 | `cloud_bound` | 0 | （爱快云认证）是否已绑定爱快云 |
 | `bypass_mac` | 列表 | 免认证 MAC（两种模式通用） |
+| `bypass_ip` | 列表 | 免认证 IP（三层客户端：从 `lan_extra` 隧道进来的设备，例 `192.168.10.2`） |
 | `allow_ip` / `allow_domain` / `allow_domain_https` | 列表 | 免认证 IP / 域名白名单（两种模式通用） |
 
 ## 6. 验证 / 排错
@@ -136,7 +142,8 @@ netstat -lntup | grep -E '18080|15353'   # 两个独立实例在听
 ## 7. 已知限制
 
 - 只支持 **fw4（nftables）** 的 OpenWrt（22.03+）。21.02 及更早是 iptables，不适用。
-- 按 **接口**（br-lan）生效，不是按 SSID。多 SSID 要按 SSID 认证，需要把 SSID 分到不同网桥/VLAN 再改 `lan_iface`。
+- 按 **接口**（br-lan + `lan_extra` 里的三层隧道）生效，不是按 SSID。多 SSID 要按 SSID 认证，需要把 SSID 分到不同网桥/VLAN 再改 `lan_iface`。
+- 三层隧道客户端（WireGuard / Tailscale）没有 MAC，**按 IP 认证**（`auth_ip` 集合，同一个 IP 下的所有设备共用一次认证）；IP 由隧道对端分配（如 WireGuard 的 AllowedIPs）。
 - 不做微信连 WiFi / 短信认证（要外部认证服务器，见 openNDS 的 FAS 方案）。
 - 认证状态存在 nft 集合里，**路由器重启后清空**（要重新认证）。
 - 未认证客户端 IPv6 也会被 drop（`iifname` + `drop` 不分 v4/v6）。
@@ -196,14 +203,14 @@ LuCI → 服务 → WiFi 认证。页面按「认证模式」自动切换显示�
 
 | 区块 | 什么时候显示 | 选项 |
 |---|---|---|
-| 基本设置 | 两种模式都显示 | enabled、lan_iface（自动列网卡）、portal_port、dns_port、session_timeout |
+| 基本设置 | 两种模式都显示 | enabled、lan_iface（自动列网卡）、lan_extra（附加三层接口）、portal_port、dns_port、session_timeout |
 | 认证模式 | 两种模式都显示 | `backend`：本地模拟 / 爱快云认证 |
 | 本地模拟 · 认证页外观 | 仅本地模拟 | 认证页预览链接、page_title、page_contact、page_intro、**头像/LOGO/背景图/轮播图（可上传覆盖 + 恢复默认）**、redirect_url |
 | 本地模拟 · 认证方式 | 仅本地模拟 | auth_methods（多选：密码 / 用户 / 一键 / 试用 / 倒计时 / 手机 / 上网码）+ 各方式参数（密码、users、trial_timeout/trial_once、countdown_sec、phone_code、vouchers） |
-| 本地模拟 · 已认证设备 | 仅本地模拟 | 已认证设备表（IP / MAC / 主机名 / 认证方式 / 用户 / 剩余有效期）+「取消认证」「设置过期（分钟）」+ ios_mac_inherit 开关 |
+| 本地模拟 · 已认证设备 | 仅本地模拟 | 已认证设备表（IP / MAC / 主机名 / 认证方式 / 用户 / 剩余有效期，含三层 IP 客户端）+「取消认证」「设置过期（分钟）」+ ios_mac_inherit 开关 |
 | 本地模拟 · 终端展示 | 仅本地模拟 | popup_apple、popup_android（关掉 = 该设备连上 WiFi 不自动弹认证页） |
 | 爱快云认证 | 仅爱快云认证 | 绑定状态、GWID、绑定码、认证方式说明（去爱快云后台设）、认证模板状态 |
-| 免认证设置 | 两种模式都显示 | 选择设备加入免认证（弹窗多选）、bypass_mac、allow_ip、allow_domain、allow_domain_https |
+| 免认证设置 | 两种模式都显示 | 选择设备加入免认证（弹窗多选）、bypass_mac、bypass_ip（三层客户端免认证 IP）、allow_ip、allow_domain、allow_domain_https |
 
 **「选择设备加入免认证」**：点「选择设备…」→ 弹出当前 LAN 设备列表（DHCP 租约 + ARP，IP / MAC / 名字）→
 搜索、勾选（可多选）、全选 / 清空 → 确定 → 保存并应用：自动把它的 MAC 加进 `bypass_mac`、IP 加进 `allow_ip`
@@ -219,7 +226,7 @@ LuCI → 服务 → WiFi 认证。页面按「认证模式」自动切换显示�
 - **图片上传**：头像 / LOGO / 背景图 / 轮播图都是 LuCI 里的文件选择控件（FileUpload → LuCI 自带 `/cgi-bin/cgi-upload` 传到
   `/etc/luci-uploads/`）→ 点「保存并应用」时 `commit_handler` 校验（jpg/png/gif/webp，按文件头认、≤2MB）→ 拷到
   `/usr/share/wifiauth/portal/img/<槽位>-<时间>.<ext>`，uci 里存 `/img/xxx`；「恢复默认 / 清空」勾上保存就回内置默认图。
-- **已认证设备**（本地模拟）：列表来自 nft 的 `auth` 集合（真实状态）+ `/tmp/wifiauth/authdb`（IP / 方式 / 用户 / 主机名）。
+- **已认证设备**（本地模拟）：列表来自 nft 的 `auth`（MAC）+ `auth_ip`（三层 IP）集合（真实状态）+ `/tmp/wifiauth/authdb`（IP / 方式 / 用户 / 主机名；三层客户端的 key 是 `ip:<IP>`）。
   「取消认证」= `nft delete element ... auth { MAC }` → 设备立刻被踢下线，下次打开网页重新弹认证页；
   「设置过期」= 重设该 MAC 的 timeout（填分钟数，0/留空 = 永久）。这两个操作**不重启服务**（只改 nft 集合）。
   `restart` 前会把 auth 集合快照到 `/tmp/wifiauth/auth_cache`、start 后恢复 → 改配置 / 上传图片不会把已认证设备全踢下线。

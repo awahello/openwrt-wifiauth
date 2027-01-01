@@ -6,7 +6,8 @@
 #
 #   设计原则（用户要求：不能影响 OpenWrt 别的功能和网络）：
 #     1. 只建自己的 nftables 表 `inet wifiauth`，绝不改 fw4 的表/规则；
-#     2. 只匹配 iifname = lan_iface（默认 br-lan）的包，别的接口/VLAN 一点不碰；
+#     2. 只匹配 iifname = lan_iface（默认 br-lan）+ 附加的三层接口（lan_extra，如 wg0 / tailscale0），
+#        别的接口/VLAN 一点不碰；三层接口没有 MAC，按 ip saddr 用 auth_ip / bypass_ip 集合匹配；
 #     3. 已认证/白名单设备用 `return` 把包还给 fw4 原规则（不 accept，免得绕过 fw4）；
 #     4. stop 把 nft 表、dnsmasq/uhttpd 实例、临时文件全清 → 网络立刻恢复原样；
 #     5. 不改 /etc/config/network、/etc/config/firewall、主 dnsmasq 配置；
@@ -38,6 +39,32 @@ wf_lan_ip() {
 	ip -4 addr show dev "$1" 2>/dev/null | sed -n 's/^ *inet \([0-9.]*\)\/.*/\1/p' | head -n1
 }
 
+# 取「附加 LAN 侧三层接口」列表（WireGuard / Tailscale 这类没有 MAC 的隧道接口，一行一个）
+#   为什么需要：客户端如果自己走 VPN 隧道连到路由器（例如管理用的 wg0），包是从 wg0 进来的，
+#   不是 br-lan —— 只匹配 br-lan 的话这些包会直接进 LuCI / 主 dnsmasq，开了认证看到的反而是
+#   OpenWrt 登录页（如 192.168.1.1）而不是认证页。
+#   uci wifiauth.main.lan_extra：
+#     · 写了接口名（空格分隔，如 "wg0 tailscale0"）→ 就用这些
+#     · 写了 "none" → 不处理任何隧道（只认证 lan_iface 二层接口）
+#     · 没写（空）→ 自动：/sys/class/net 里的 wg* / tailscale*，且
+#         - 不是 lan_iface（$1）
+#         - 不是默认路由所在网卡（wg 被拿来当 WAN 的情况，绝对不能劫持）
+#         - 有 IPv4 地址
+wf_extra_ifaces() {
+	local lanif="$1" v x def
+	v="$(wf_uci lan_extra)"
+	if [ "$v" = "none" ]; then return 0; fi
+	if [ -n "$v" ]; then printf '%s\n' "$v"; return 0; fi
+	def="$(ip route show default 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1)"
+	for x in $(ls /sys/class/net 2>/dev/null); do
+		case "$x" in wg*|tailscale*) ;; *) continue ;; esac
+		[ "$x" = "$lanif" ] && continue
+		[ "$x" = "$def" ] && continue
+		[ -n "$(wf_lan_ip "$x")" ] || continue
+		echo "$x"
+	done
+}
+
 # IP → MAC（从邻居表拿；客户端刚连上来发过包，一定有）
 wf_mac_by_ip() {
 	[ -n "$1" ] || return 1
@@ -47,12 +74,17 @@ wf_mac_by_ip() {
 
 # ---- nft 规则 ----
 # 只建自己的表；prerouting 用 dstnat - 10（比 fw4 的 dstnat 早 10），forward 用 filter - 10
+#   lan_iface（二层，有 MAC）：按 ether saddr 查 auth / bypass 集合
+#   extra 里的三层接口（wg0 / tailscale0，没有 MAC）：按 ip saddr 查 auth_ip / bypass_ip 集合（只处理 IPv4）
 wf_gen_nft() {
-	local iface="$1" dns_port="$2" portal_port="$3" tmo="$4"
-	local auth_set
+	local iface="$1" dns_port="$2" portal_port="$3" tmo="$4" extra="$5" lan_ip="$6"
+	local auth_set ip_auth_set x pre_l3 fwd_l3
 	if [ "$tmo" = "0" ]; then
 		auth_set='	set auth {
 		type ether_addr
+	}'
+		ip_auth_set='	set auth_ip {
+		type ipv4_addr
 	}'
 	else
 		auth_set="	set auth {
@@ -60,12 +92,41 @@ wf_gen_nft() {
 		flags timeout
 		timeout ${tmo}s
 	}"
+		ip_auth_set="	set auth_ip {
+		type ipv4_addr
+		flags timeout
+		timeout ${tmo}s
+	}"
 	fi
+	# 三层接口的规则（每个接口一段，追加到 br-lan 那组规则后面）
+	#   DNS 用 dnat 到 $lan_ip:$dns_port（不能用 redirect：redirect 会把目的地址改成「进来那个接口的地址」
+	#   —— wg0 的地址在隧道网段里（如 192.168.10.1），而认证用的 dnsmasq 只监听 lan_ip:15353 → 会 Connection refused）
+	pre_l3=""
+	fwd_l3=""
+	for x in $extra; do
+		pre_l3="$pre_l3
+		meta nfproto ipv4 iifname \"$x\" ip saddr @auth_ip return
+		meta nfproto ipv4 iifname \"$x\" ip saddr @bypass_ip return
+		meta nfproto ipv4 iifname \"$x\" ip daddr @allow_ip return
+		meta nfproto ipv4 iifname \"$x\" udp dport 53 dnat ip to $lan_ip:$dns_port
+		meta nfproto ipv4 iifname \"$x\" tcp dport 53 dnat ip to $lan_ip:$dns_port
+		meta nfproto ipv4 iifname \"$x\" tcp dport 80 redirect to :$portal_port"
+		fwd_l3="$fwd_l3
+		meta nfproto ipv4 iifname \"$x\" ip saddr @auth_ip return
+		meta nfproto ipv4 iifname \"$x\" ip saddr @bypass_ip return
+		meta nfproto ipv4 iifname \"$x\" ip daddr @allow_ip return
+		meta nfproto ipv4 iifname \"$x\" tcp dport 443 reject with tcp reset
+		meta nfproto ipv4 iifname \"$x\" drop"
+	done
 	cat > "$WF_TMP/rules.nft" <<EOF
 table inet wifiauth {
 ${auth_set}
+${ip_auth_set}
 	set bypass {
 		type ether_addr
+	}
+	set bypass_ip {
+		type ipv4_addr
 	}
 	set allow_ip {
 		type ipv4_addr
@@ -75,17 +136,21 @@ ${auth_set}
 		iifname "$iface" ether saddr @auth return
 		iifname "$iface" ether saddr @bypass return
 		iifname "$iface" meta nfproto ipv4 ip daddr @allow_ip return
+		iifname "$iface" meta nfproto ipv4 ip saddr @auth_ip return
+		iifname "$iface" meta nfproto ipv4 ip saddr @bypass_ip return
 		meta nfproto ipv4 iifname "$iface" udp dport 53 redirect to :$dns_port
 		meta nfproto ipv4 iifname "$iface" tcp dport 53 redirect to :$dns_port
-		meta nfproto ipv4 iifname "$iface" tcp dport 80 redirect to :$portal_port
+		meta nfproto ipv4 iifname "$iface" tcp dport 80 redirect to :$portal_port${pre_l3}
 	}
 	chain forward {
 		type filter hook forward priority filter - 10; policy accept;
 		iifname "$iface" ether saddr @auth return
 		iifname "$iface" ether saddr @bypass return
 		iifname "$iface" meta nfproto ipv4 ip daddr @allow_ip return
+		iifname "$iface" meta nfproto ipv4 ip saddr @auth_ip return
+		iifname "$iface" meta nfproto ipv4 ip saddr @bypass_ip return
 		iifname "$iface" meta nfproto ipv4 tcp dport 443 reject with tcp reset
-		iifname "$iface" drop
+		iifname "$iface" drop${fwd_l3}
 	}
 }
 EOF
@@ -124,6 +189,50 @@ wf_set_auth_ttl() {
 	else
 		nft add element inet wifiauth auth "{ $mac timeout ${ttl}s }" 2>/dev/null
 	fi
+}
+
+# ---- 三层（IP）认证：给没有 MAC 的客户端用（wg0 / tailscale0 这类隧道进来的设备）----
+wf_add_auth_ip() {
+	local ip="$1" ttl="${2:-}"
+	[ -n "$ip" ] || return 1
+	[ -n "$ttl" ] || ttl="$(wf_uci session_timeout)"
+	[ -n "$ttl" ] || ttl=3600
+	if [ "$ttl" = "0" ]; then
+		nft add element inet wifiauth auth_ip "{ $ip }" 2>/dev/null
+	else
+		nft add element inet wifiauth auth_ip "{ $ip timeout ${ttl}s }" 2>/dev/null
+	fi
+}
+
+wf_del_auth_ip() {
+	[ -n "$1" ] || return 1
+	nft delete element inet wifiauth auth_ip "{ $1 }" 2>/dev/null
+}
+
+# 是否已认证（IP 在 auth_ip 集合里；取每行第一个字段精确比，免得 192.168.10.2 误命中 192.168.10.20）
+wf_is_auth_ip() {
+	[ -n "$1" ] || return 1
+	nft list set inet wifiauth auth_ip 2>/dev/null | sed 's/.*elements = {//' | tr ',' '\n' \
+		| awk '{print $1}' | grep -qxF -- "$1"
+}
+
+# 重设某 IP 的认证有效期（秒；0 = 永久）
+wf_set_auth_ip_ttl() {
+	local ip="$1" ttl="${2:-0}"
+	[ -n "$ip" ] || return 1
+	nft delete element inet wifiauth auth_ip "{ $ip }" 2>/dev/null
+	if [ "$ttl" = "0" ]; then
+		nft add element inet wifiauth auth_ip "{ $ip }" 2>/dev/null
+	else
+		nft add element inet wifiauth auth_ip "{ $ip timeout ${ttl}s }" 2>/dev/null
+	fi
+}
+
+# 已认证还剩多少秒（三层 IP；永久认证返回空）
+wf_auth_remaining_ip() {
+	[ -n "$1" ] || return 1
+	nft list set inet wifiauth auth_ip 2>/dev/null | sed 's/.*elements = {//' | tr ',' '\n' \
+		| awk -v ip="$1" '$1 == ip' | sed -n 's/.*expires \([^}]*\).*/\1/p' | head -n1 | sed 's/[[:space:]]*$//'
 }
 
 # DHCP 租约里的主机名（/tmp/dhcp.leases：到期时间 MAC IP 主机名 客户端ID）
@@ -202,44 +311,80 @@ wf_try_inherit_auth() {
 	return 1
 }
 
-# restart 前把 auth 集合（MAC + 剩余有效期）存进 auth_cache → start 后恢复，改配置/上传图片不会把大家踢下线
+# awk 用：nft 的 "59m59s" / "1h2m" / "2d" 这类时长 → 秒
+WF_AWK_EXP2SEC='
+function exp2sec(s,   v) {
+	v = 0
+	if (match(s, /[0-9]+ms/)) { v += substr(s, RSTART, RLENGTH - 2) / 1000; s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH) }
+	if (match(s, /[0-9]+d/))  { v += substr(s, RSTART, RLENGTH - 1) * 86400; s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH) }
+	if (match(s, /[0-9]+h/))  { v += substr(s, RSTART, RLENGTH - 1) * 3600;  s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH) }
+	if (match(s, /[0-9]+m/))  { v += substr(s, RSTART, RLENGTH - 1) * 60;    s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH) }
+	if (match(s, /[0-9]+s/))  { v += substr(s, RSTART, RLENGTH - 1);         s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH) }
+	return int(v)
+}'
+
+# restart 前把 auth / auth_ip 集合（MAC·IP + 剩余有效期）存进 auth_cache → start 后恢复，改配置/上传图片不会把大家踢下线
+#   缓存格式：一行一个 —— "<mac> <秒>" 或 "ip <地址> <秒>"（秒=0 表示永久）
 wf_snapshot_auth() {
-	nft list set inet wifiauth auth 2>/dev/null | tr ',' '\n' | awk '
-	function exp2sec(s,   v) {
-		v = 0
-		if (match(s, /[0-9]+ms/)) { v += substr(s, RSTART, RLENGTH - 2) / 1000; s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH) }
-		if (match(s, /[0-9]+d/))  { v += substr(s, RSTART, RLENGTH - 1) * 86400; s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH) }
-		if (match(s, /[0-9]+h/))  { v += substr(s, RSTART, RLENGTH - 1) * 3600;  s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH) }
-		if (match(s, /[0-9]+m/))  { v += substr(s, RSTART, RLENGTH - 1) * 60;    s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH) }
-		if (match(s, /[0-9]+s/))  { v += substr(s, RSTART, RLENGTH - 1);         s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH) }
-		return int(v)
-	}
 	{
-		# 一行一个元素（tr "," "\n" 切过）：找 MAC + 后面的 expires 时长
-		if (!match($0, /[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]/)) next
-		mac = substr($0, RSTART, RLENGTH)
-		rest = substr($0, RSTART + RLENGTH)
-		if (match(rest, /expires[ \t]+[0-9]+[a-z]+/)) {
-			et = substr(rest, RSTART + 8, RLENGTH - 8)
-			gsub(/[ \t]/, "", et)
-			sec = exp2sec(et)
-			if (sec >= 1) print mac " " sec
-		} else {
-			print mac " 0"
-		}
-	}' > "$WF_AUTH_CACHE.tmp" 2>/dev/null && mv "$WF_AUTH_CACHE.tmp" "$WF_AUTH_CACHE"
+		# 二层：auth 集合（ether_addr）
+		nft list set inet wifiauth auth 2>/dev/null | tr ',' '\n' | awk "$WF_AWK_EXP2SEC"'
+		{
+			# 一行一个元素（tr "," "\n" 切过）：找 MAC + 后面的 expires 时长
+			if (!match($0, /[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]/)) next
+			mac = substr($0, RSTART, RLENGTH)
+			rest = substr($0, RSTART + RLENGTH)
+			if (match(rest, /expires[ \t]+[0-9]+[a-z]+/)) {
+				et = substr(rest, RSTART + 8, RLENGTH - 8)
+				gsub(/[ \t]/, "", et)
+				sec = exp2sec(et)
+				if (sec >= 1) print mac " " sec
+			} else {
+				print mac " 0"
+			}
+		}'
+		# 三层：auth_ip 集合（ipv4_addr）→ "ip <地址> <秒>"
+		nft list set inet wifiauth auth_ip 2>/dev/null | sed 's/.*elements = {//' | tr ',' '\n' | awk "$WF_AWK_EXP2SEC"'
+		{
+			if (!match($0, /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/)) next
+			ip = substr($0, RSTART, RLENGTH)
+			rest = substr($0, RSTART + RLENGTH)
+			if (match(rest, /expires[ \t]+[0-9]+[a-z]+/)) {
+				et = substr(rest, RSTART + 8, RLENGTH - 8)
+				gsub(/[ \t]/, "", et)
+				sec = exp2sec(et)
+				if (sec >= 1) print "ip " ip " " sec
+			} else {
+				print "ip " ip " 0"
+			}
+		}'
+	} > "$WF_AUTH_CACHE.tmp" 2>/dev/null && mv "$WF_AUTH_CACHE.tmp" "$WF_AUTH_CACHE"
 }
 
 wf_restore_auth() {
 	[ -s "$WF_AUTH_CACHE" ] || return 0
-	while read -r mac secs; do
-		[ -n "$mac" ] || continue
-		case "$mac" in *:*:*:*) ;; *) continue ;; esac
+	local key secs extra ip
+	while read -r key secs extra; do
+		[ -n "$key" ] || continue
+		if [ "$key" = "ip" ]; then
+			# 三层（IP）认证：ip <地址> <秒>
+			ip="$secs"
+			secs="$extra"
+			case "$ip" in ''|*[!0-9.]*) continue ;; esac
+			case "$secs" in ''|*[!0-9]*) secs=0 ;; esac
+			if [ "$secs" -gt 0 ]; then
+				nft add element inet wifiauth auth_ip "{ $ip timeout ${secs}s }" 2>/dev/null
+			else
+				nft add element inet wifiauth auth_ip "{ $ip }" 2>/dev/null
+			fi
+			continue
+		fi
+		case "$key" in *:*:*:*) ;; *) continue ;; esac
 		case "$secs" in ''|*[!0-9]*) secs=0 ;; esac
 		if [ "$secs" -gt 0 ]; then
-			nft add element inet wifiauth auth "{ $mac timeout ${secs}s }" 2>/dev/null
+			nft add element inet wifiauth auth "{ $key timeout ${secs}s }" 2>/dev/null
 		else
-			nft add element inet wifiauth auth "{ $mac }" 2>/dev/null
+			nft add element inet wifiauth auth "{ $key }" 2>/dev/null
 		fi
 	done < "$WF_AUTH_CACHE"
 	rm -f "$WF_AUTH_CACHE"
@@ -312,11 +457,13 @@ wf_start() {
 		return 0
 	fi
 
-	local iface portal_port dns_port tmo lan_ip m
+	local iface portal_port dns_port tmo lan_ip m extra
 	iface="$(wf_uci lan_iface)";        [ -n "$iface" ] || iface=br-lan
 	portal_port="$(wf_uci portal_port)"; [ -n "$portal_port" ] || portal_port=18080
 	dns_port="$(wf_uci dns_port)";      [ -n "$dns_port" ] || dns_port=15353
 	tmo="$(wf_uci session_timeout)";    [ -n "$tmo" ] || tmo=3600
+	# 附加的三层接口（wg0 / tailscale0 …），空格分隔成一行
+	extra="$(wf_extra_ifaces "$iface" | tr '\n' ' ' | sed 's/^ *//; s/ *$//')"
 
 	mkdir -p "$WF_TMP"
 	wf_cleanup   # 幂等：先把旧实例清掉
@@ -345,12 +492,16 @@ wf_start() {
 	fi
 
 	# 1) nft 表（自己的表，不动 fw4）
-	wf_gen_nft "$iface" "$dns_port" "$portal_port" "$tmo"
+	wf_gen_nft "$iface" "$dns_port" "$portal_port" "$tmo" "$extra" "$lan_ip"
 	nft -f "$WF_TMP/rules.nft" || { wf_log "ERROR: nft load failed"; echo "wifiauth: nft 规则加载失败"; return 1; }
 
-	# 2) 白名单 MAC
+	# 2) 白名单：二层 MAC + 三层 IP（走 wg0 / tailscale0 进来的免认证客户端）
 	for m in $(wf_uci bypass_mac); do
 		nft add element inet wifiauth bypass "{ $m }" 2>/dev/null
+	done
+	for m in $(wf_uci bypass_ip); do
+		case "$m" in *[!0-9.]*) continue ;; esac
+		nft add element inet wifiauth bypass_ip "{ $m }" 2>/dev/null
 	done
 
 	# 2.5) 免认证 IP / 域名白名单 → allow_ip 集合
@@ -390,8 +541,9 @@ EOF
 	fi
 
 	echo "$lan_ip $iface $portal_port $dns_port $tmo" > "$WF_TMP/state"
-	wf_log "started iface=$iface ip=$lan_ip portal=$portal_port dns=$dns_port ttl=$tmo"
-	echo "wifiauth: started (iface=$iface ip=$lan_ip portal=$portal_port dns=$dns_port ttl=$tmo)"
+	[ -n "$extra" ] && echo "extra_ifaces=$extra" >> "$WF_TMP/state"
+	wf_log "started iface=$iface ip=$lan_ip portal=$portal_port dns=$dns_port ttl=$tmo extra=[$extra]"
+	echo "wifiauth: started (iface=$iface ip=$lan_ip portal=$portal_port dns=$dns_port ttl=$tmo${extra:+ extra=[$extra]})"
 	return 0
 }
 
@@ -407,10 +559,14 @@ wf_status() {
 		echo "state: running"
 		echo "--- state ---"
 		cat "$WF_TMP/state" 2>/dev/null
-		echo "--- 已认证设备 ---"
+		echo "--- 已认证设备（二层 MAC） ---"
 		nft list set inet wifiauth auth 2>/dev/null | sed 's/.*elements = {//' | tr ',' '\n' | awk '{print $1}' | grep -E '^[0-9a-f:]+$'
-		echo "--- 白名单 ---"
+		echo "--- 已认证设备（三层 IP） ---"
+		nft list set inet wifiauth auth_ip 2>/dev/null | sed 's/.*elements = {//' | tr ',' '\n' | awk '{print $1}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'
+		echo "--- 白名单（二层 MAC） ---"
 		nft list set inet wifiauth bypass 2>/dev/null | sed 's/.*elements = {//' | tr ',' '\n' | awk '{print $1}' | grep -E '^[0-9a-f:]+$'
+		echo "--- 白名单（三层 IP） ---"
+		nft list set inet wifiauth bypass_ip 2>/dev/null | sed 's/.*elements = {//' | tr ',' '\n' | awk '{print $1}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'
 	else
 		echo "state: stopped"
 	fi
