@@ -1,18 +1,19 @@
 #!/bin/sh
 # ============================================================================
 # /usr/share/wifiauth/portal/cgi-bin/portal —— 认证页（CGI，uhttpd 调它）
-#   干三件事：显示认证页 / 校验认证（密码·账号·卡密·手机号…）/ 调 wf_add_auth（或三层 wf_add_auth_ip）放行
+#   干三件事：显示认证页 / 校验认证（密码·账号·卡密·动态验证码…）/ 调 wf_add_auth（或三层 wf_add_auth_ip）放行
 #   uhttpd 的 -E /cgi-bin/portal 会把所有 404/403 的请求都丢到这里，
 #   所以客户端访问任何网址都会看到这个页面。
 #
-#   本地模拟（backend=local）：
+#   全部本地认证（没有爱快云）：
 #     · 默认页：/usr/share/wifiauth/portal/default.html（仿爱快认证模板样式，
 #       轮播图 + 头像/名称/联系方式 + 简介 + 「选择联网方式」+ 彩色按钮）
 #     · 认证方式（auth_methods 列表，可多选，页面按顺序出按钮）：
-#         password = 密码认证     userpass = 用户认证（账号+密码）
-#         click      = 一键认证     trial    = 试用认证（限时，可设仅一次）
-#         countdown  = 倒计时认证   phone    = 手机认证（手机号 + 可选固定验证码）
+#         password = 密码认证（固定密码）
+#         userpass   = 用户认证（账号 + 密码）
+#         trial      = 试用认证（限时，可设仅一次）
 #         voucher    = 上网码认证（一次性卡密）
+#         totp       = 动态验证码认证（TOTP，验证器 App 里的 6 位动态码；密钥/otpauth 由后台生成）
 #     · 自定义认证页：把 HTML 放到 /usr/share/wifiauth/portal/custom.html
 #       （参考同目录 custom.html.example），存在且非空时优先用它。
 #       支持占位符：{{TITLE}} {{MAC}} {{IP}} {{MSG}} {{FORM}} {{AUTHED}} {{REMAIN}}
@@ -41,8 +42,6 @@ logo="$(wf_uci logo)"
 avatar="$(wf_uci avatar)"
 bgimg="$(wf_uci bg_image)"
 carousel="$(wf_uci carousel)"
-backend="$(wf_uci backend)"; [ -n "$backend" ] || backend="local"
-mode="$(wf_uci auth_mode)"; [ -n "$mode" ] || mode="password"
 
 # 认证页的绝对地址（http://<lan_ip>:<portal_port>）：
 #   「退出登录」必须用绝对地址 —— 认证通过后 DNS 劫持和 80 端口劫持都失效了，
@@ -99,78 +98,8 @@ wf_client_remaining() {
 	if [ -n "$mac" ]; then wf_auth_remaining "$mac" 2>/dev/null; else wf_auth_remaining_ip "$ip" 2>/dev/null; fi
 }
 
-# ============================================================================
-# iKuai 兼容层（协议从 iKuai Q3000 3.7.15 固件 /usr/openresty/lua/webauth/*.lua 逆出来）
-#   爱快云下发的模板（webauth.zip → templates/custom/）会请求：
-#     /Action/webauth-up?type=<1..21>&action=release&...
-#   这里支持：type=3 固定密码（password = md5(密码+ip+mac) 或 md5(密码+"nullnull")）
-#             type=7/14 一键认证  type=11 试用  type=2 优惠券(username)  type=1 账号密码
-#   结果 302 → /templates/custom/end.html?res=success|fail&status=<码>&errmsg=<文字>&timestamp=<ts>
-# ============================================================================
+# 原始请求 URL（带 query；404 走 error handler 进来时 QUERY_STRING 会丢）
 uri="${REQUEST_URI:-}"
-# 注意：404 走 error handler 进来的请求，QUERY_STRING 会丢；原始 URL(带 query) 在 REQUEST_URI 里
-qs_ik="${uri#*\?}"
-
-qarg() {
-	printf '%s' "$qs_ik" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n1
-}
-
-case "$backend:$uri" in
-	ikuai:*/Action/webauth-up*)
-		ik_type="$(qarg type)"
-		ik_ok=0
-		ik_status=10015
-		ik_msg="固定密码错误"
-		case "$ik_type" in
-			7|14)
-				ik_ok=1; ik_status=10000; ik_msg="认证成功" ;;
-			11)
-				ik_ok=1; ik_status=10000; ik_msg="试用认证成功" ;;
-			3)
-				ik_pw="$(qarg password)"
-				ik_cfg="$(wf_uci password)"
-				# 安全：没设密码（ik_cfg 为空）时一律不放行，别让 md5(""+ip+mac) 这种算得出来的值直接过
-				if [ -n "$ik_cfg" ] && [ -n "$ik_pw" ]; then
-					ik_p1="$(printf '%s%s%s' "$ik_cfg" "$ip" "$mac" | md5sum | cut -d' ' -f1)"
-					ik_p2="$(printf '%snullnull' "$ik_cfg" | md5sum | cut -d' ' -f1)"
-					if [ "$ik_pw" = "$ik_p1" ] || [ "$ik_pw" = "$ik_p2" ]; then
-						ik_ok=1; ik_status=10000; ik_msg="认证成功"
-					fi
-				fi ;;
-			1)
-				ik_pw="$(urldecode "$(qarg password)")"
-				ik_cfg="$(wf_uci password)"
-				# 安全：没设密码（ik_cfg 为空）时一律不放行
-				if [ -n "$ik_cfg" ] && [ -n "$ik_pw" ] && [ "$ik_pw" = "$ik_cfg" ]; then
-					ik_ok=1; ik_status=10000; ik_msg="认证成功"
-				else
-					ik_status=10004; ik_msg="账号或密码错误"
-				fi ;;
-			2)
-				ik_c="$(urldecode "$(qarg username)")"
-				if [ -n "$ik_c" ] && printf '%s' " $(wf_uci vouchers) " | grep -qF " $ik_c "; then
-					ik_ok=1; ik_status=10000; ik_msg="认证成功"
-					uci -q del_list "wifiauth.main.vouchers=$ik_c"
-					uci -q commit wifiauth
-				else
-					ik_status=10012; ik_msg="优惠券不存在"
-				fi ;;
-		esac
-		if [ "$ik_ok" = "1" ]; then
-			wf_client_pass "$ttl" "ikuai" "$ik_type"
-		fi
-		ik_res="$([ "$ik_ok" = "1" ] && echo success || echo fail)"
-		if [ -f "$WF_DIR/portal/templates/custom/end.html" ]; then
-			printf 'Status: 302 Found\r\n'
-			printf 'Location: /templates/custom/end.html?res=%s&status=%s&errmsg=%s&timestamp=%s\r\n' \
-				"$ik_res" "$ik_status" "$ik_msg" "$(date +%s)"
-			printf '\r\n'
-		else
-			printf 'Content-Type: text/plain; charset=utf-8\r\n\r\n'
-			printf 'res=%s status=%s errmsg=%s\n' "$ik_res" "$ik_status" "$ik_msg"
-		fi
-		exit 0 ;;
-esac
 
 # ---- 退出登录：/cgi-bin/portal?action=logout ----
 case "$QUERY_STRING" in
@@ -182,7 +111,7 @@ case "$QUERY_STRING" in
 esac
 
 # ---- 提交认证（POST）----
-# 表单字段：method=<认证方式> + 各方式的字段（pass / username / phone / code）
+# 表单字段：method=<认证方式> + 各方式的字段（pass / username）
 if [ "$REQUEST_METHOD" = "POST" ]; then
 	len="${CONTENT_LENGTH:-0}"
 	case "$len" in ''|*[!0-9]*) len=0 ;; esac
@@ -191,14 +120,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 	fv() { printf '%s\n' "$body" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n1; }
 
 	method="$(fv method)"
-	if [ -z "$method" ]; then
-		# 老模板只提交 pass → 按旧 auth_mode 走
-		case "$mode" in
-			click) method="click" ;;
-			voucher) method="voucher" ;;
-			*) method="password" ;;
-		esac
-	fi
+	[ -n "$method" ] || method="password"   # 老模板只提交 pass → 按密码认证走
 
 	ok=0
 	failmsg=""
@@ -219,8 +141,6 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 				done
 			fi
 			[ "$ok" = "1" ] || failmsg="账号或密码不正确" ;;
-		click)
-			ok=1 ;;
 		trial)
 			ok=1
 			if [ "$(wf_uci trial_once)" != "0" ] && [ -n "$ckey" ]; then
@@ -235,24 +155,35 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 				ttl="$tt"
 				[ -n "$ckey" ] && echo "$ckey" >> "$WF_TMP/trial_used"
 			fi ;;
-		countdown)
-			ok=1 ;;
-		phone)
-			ph="$(urldecode "$(fv phone)")"
-			cd="$(urldecode "$(fv code)")"
-			case "$ph" in
-				1[3-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ok=1 ;;
+		totp)
+			# 动态验证码（TOTP）：6 位数字，校验用 wifiauth.sh 的 wf_totp_verify（±30 秒时间片容差）
+			code="$(urldecode "$(fv pass)" | tr -d ' \t')"
+			case "$code" in
+				[0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+				*) code="" ;;
 			esac
-			pc="$(wf_uci phone_code)"
-			if [ "$ok" = "1" ] && [ -n "$pc" ] && [ "$cd" != "$pc" ]; then
-				ok=0; failmsg="验证码不正确"
-			fi
-			if [ "$ok" = "1" ]; then
-				auth_user="$ph"
-				mkdir -p "$WF_TMP" 2>/dev/null
-				printf '%s %s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$ph" "$ckey" >> "$WF_TMP/phone.log" 2>/dev/null
+			# 防爆破：同一客户端 10 分钟内连续输错 8 次 → 暂时拒绝（文件 /tmp/wifiauth/totp_fail.<客户端>）
+			tkey="$(printf '%s' "${ckey:-$ip}" | tr -c '0-9a-zA-Z' '_')"
+			tlock="$WF_TMP/totp_fail.$tkey"
+			tnow="$(date +%s)"
+			tcnt=0; texp=0
+			[ -f "$tlock" ] && read -r tcnt texp < "$tlock" 2>/dev/null
+			case "$tcnt" in ''|*[!0-9]*) tcnt=0 ;; esac
+			case "$texp" in ''|*[!0-9]*) texp=0 ;; esac
+			if [ -z "$code" ]; then
+				failmsg="请输入 6 位数字动态验证码"
+			elif [ "$texp" -gt "$tnow" ] && [ "$tcnt" -ge 8 ]; then
+				failmsg="尝试次数过多，请稍后再试"
+			elif ! command -v openssl >/dev/null 2>&1; then
+				failmsg="系统缺少 openssl，无法校验动态验证码"
+			elif wf_totp_verify "$code"; then
+				ok=1
+				rm -f "$tlock" 2>/dev/null
 			else
-				[ -n "$failmsg" ] || failmsg="请输入正确的 11 位手机号"
+				failmsg="动态验证码不正确或已过期"
+				mkdir -p "$WF_TMP" 2>/dev/null
+				if [ "$texp" -le "$tnow" ]; then tcnt=1; texp=$((tnow + 600)); else tcnt=$((tcnt + 1)); fi
+				printf '%s %s\n' "$tcnt" "$texp" > "$tlock" 2>/dev/null
 			fi ;;
 		voucher)
 			v="$(urldecode "$(fv pass)")"
@@ -364,19 +295,29 @@ if [ -n "$clist" ]; then
 	carousel_html="$carousel_html</div></div>"
 fi
 
-# ---- 认证方式（auth_methods 多选列表；老配置回退 auth_mode） ----
+# ---- 认证方式（auth_methods 多选列表） ----
+# 支持：password 密码 / userpass 用户 / trial 试用 / voucher 上网码 / totp 动态验证码
+# （旧版本的一键 click / 倒计时 countdown / 手机 phone 已删除；老配置里残留的这些值会被忽略）
 enabled_methods="$(wf_uci auth_methods)"
 if [ "$enabled_methods" = "none" ]; then
 	# LuCI 里把认证方式全取消 → 存的是 none（uci 空值会被当成删字段）→ 真的一个都不启用
 	enabled_methods=""
 elif [ -z "$enabled_methods" ]; then
-	# 老配置没有 auth_methods 字段 → 回退到旧的 auth_mode
-	case "$mode" in
-		click) enabled_methods="click" ;;
-		voucher) enabled_methods="voucher" ;;
-		*) enabled_methods="password" ;;
-	esac
+	# 老配置没有 auth_methods 字段 → 默认密码认证（旧 auth_mode / 爱快云已取消）
+	enabled_methods="password"
+else
+	# 只保留现存的认证方式（过滤老配置里 click / countdown / phone 等已删除方式）
+	_valid=""
+	for _m in $enabled_methods; do
+		case "$_m" in
+			password|userpass|trial|voucher|totp) _valid="$_valid $_m" ;;
+		esac
+	done
+	enabled_methods="${_valid# }"
 fi
+# {{MODE}} / {{FORM}} 用：取第一个启用的方式（没有就按密码认证）
+mode="${enabled_methods%% *}"
+[ -n "$mode" ] || mode="password"
 has_method() {
 	case " $enabled_methods " in *" $1 "*) return 0 ;; esac
 	return 1
@@ -385,11 +326,9 @@ has_method() {
 # 按钮图标（内联 SVG，白色描边）
 ic_pw='<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>'
 ic_user='<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>'
-ic_bolt='<svg viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>'
 ic_gift='<svg viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4"/><path d="M5 12v8h14v-8M12 8v12M12 8c-2-4-6-3-6-1s4 1 6 1zm0 0c2-4 6-3 6-1s-4 1-6 1z"/></svg>'
-ic_clock='<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>'
-ic_phone='<svg viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>'
 ic_ticket='<svg viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4z"/><path d="M14 6v12"/></svg>'
+ic_totp='<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>'
 
 methods_html=""
 if [ "$authed" != "1" ]; then
@@ -404,28 +343,14 @@ if [ "$authed" != "1" ]; then
 		methods_html="$methods_html<button type=\"button\" class=\"mbtn m-userpass\" data-form=\"mf-userpass\"><span class=\"mic\">$ic_user</span><span class=\"mtxt\"><b>用户认证</b><small>User authentication</small></span></button>"
 		methods_html="$methods_html<form class=\"mform\" id=\"mf-userpass\" method=\"post\" action=\"/cgi-bin/portal\" hidden><input type=\"hidden\" name=\"method\" value=\"userpass\"><input type=\"text\" name=\"username\" placeholder=\"请输入账号\" autocomplete=\"off\" autocapitalize=\"off\" required><input type=\"password\" name=\"pass\" placeholder=\"请输入密码\" autocomplete=\"off\" required><button class=\"msubmit\" type=\"submit\">认证上网</button></form>"
 	fi
-	# 一键认证
-	if has_method click; then
-		methods_html="$methods_html<form class=\"mdirect\" method=\"post\" action=\"/cgi-bin/portal\"><input type=\"hidden\" name=\"method\" value=\"click\"><button class=\"mbtn m-click\" type=\"submit\"><span class=\"mic\">$ic_bolt</span><span class=\"mtxt\"><b>一键认证</b><small>One-click authentication</small></span></button></form>"
+	# 动态验证码认证（TOTP：验证器 App 里的 6 位动态码）
+	if has_method totp; then
+		methods_html="$methods_html<button type=\"button\" class=\"mbtn m-totp\" data-form=\"mf-totp\"><span class=\"mic\">$ic_totp</span><span class=\"mtxt\"><b>动态验证码</b><small>Authenticator code</small></span></button>"
+		methods_html="$methods_html<form class=\"mform\" id=\"mf-totp\" method=\"post\" action=\"/cgi-bin/portal\" hidden><input type=\"hidden\" name=\"method\" value=\"totp\"><input type=\"text\" name=\"pass\" placeholder=\"请输入 6 位动态验证码\" inputmode=\"numeric\" pattern=\"[0-9]*\" maxlength=\"6\" autocomplete=\"one-time-code\" required><button class=\"msubmit\" type=\"submit\">认证上网</button></form>"
 	fi
 	# 试用认证
 	if has_method trial; then
 		methods_html="$methods_html<form class=\"mdirect\" method=\"post\" action=\"/cgi-bin/portal\"><input type=\"hidden\" name=\"method\" value=\"trial\"><button class=\"mbtn m-trial\" type=\"submit\"><span class=\"mic\">$ic_gift</span><span class=\"mtxt\"><b>试用认证</b><small>Trial authentication</small></span></button></form>"
-	fi
-	# 倒计时认证
-	if has_method countdown; then
-		cdsec="$(wf_uci countdown_sec)"
-		case "$cdsec" in ''|*[!0-9]*) cdsec=10 ;; esac
-		[ "$cdsec" -lt 1 ] && cdsec=1
-		methods_html="$methods_html<form class=\"mdirect\" id=\"mf-countdown\" data-sec=\"$cdsec\" method=\"post\" action=\"/cgi-bin/portal\"><input type=\"hidden\" name=\"method\" value=\"countdown\"><button class=\"mbtn m-countdown\" type=\"submit\"><span class=\"mic\">$ic_clock</span><span class=\"mtxt\"><b>倒计时认证</b><small>Countdown authentication</small></span></button></form>"
-	fi
-	# 手机认证
-	if has_method phone; then
-		pc="$(wf_uci phone_code)"
-		code_in=""
-		[ -n "$pc" ] && code_in='<input type="text" name="code" placeholder="请输入验证码" autocomplete="off" inputmode="numeric">'
-		methods_html="$methods_html<button type=\"button\" class=\"mbtn m-phone\" data-form=\"mf-phone\"><span class=\"mic\">$ic_phone</span><span class=\"mtxt\"><b>手机认证</b><small>Phone authentication</small></span></button>"
-		methods_html="$methods_html<form class=\"mform\" id=\"mf-phone\" method=\"post\" action=\"/cgi-bin/portal\" hidden><input type=\"hidden\" name=\"method\" value=\"phone\"><input type=\"tel\" name=\"phone\" placeholder=\"请输入手机号\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"11\" required>${code_in}<button class=\"msubmit\" type=\"submit\">认证上网</button></form>"
 	fi
 	# 上网码认证（一次性卡密）
 	if has_method voucher; then
@@ -435,14 +360,14 @@ if [ "$authed" != "1" ]; then
 	[ -n "$methods_html" ] || methods_html="<div class=\"msg info\">管理员还没启用任何认证方式</div>"
 fi
 
-# ---- 老占位符兼容（custom.html 用）：{{FORM}} 按旧 auth_mode 出简单表单 ----
+# ---- 老占位符兼容（custom.html 用）：{{FORM}} 按第一个启用的认证方式出简单表单 ----
 form_html=""
 if [ "$authed" != "1" ]; then
 	case "$mode" in
-		click)
-			form_html='<form method="post" action="/cgi-bin/portal"><input type="hidden" name="method" value="click"><button type="submit">一键认证上网</button></form>' ;;
 		voucher)
 			form_html='<form method="post" action="/cgi-bin/portal"><input type="hidden" name="method" value="voucher"><input type="text" name="pass" placeholder="请输入卡密（一次性）" autocomplete="off" autocapitalize="characters" required><button type="submit">认证上网</button></form>' ;;
+		totp)
+			form_html='<form method="post" action="/cgi-bin/portal"><input type="hidden" name="method" value="totp"><input type="text" name="pass" placeholder="请输入 6 位动态验证码" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" required><button type="submit">认证上网</button></form>' ;;
 		*)
 			form_html='<form method="post" action="/cgi-bin/portal"><input type="hidden" name="method" value="password"><input type="password" name="pass" placeholder="请输入 WiFi 认证密码" autocomplete="off" required><button type="submit">认证上网</button></form>' ;;
 	esac
@@ -458,15 +383,6 @@ intro_h="$(html_text "$intro")"
 contact_h="$(html_text "$contact")"
 redir_s="$(safe_url "$redir")"
 [ -n "$redir_s" ] || redir_s="https://www.baidu.com"
-
-# ---- iKuai 兼容：有 templates/custom/index.html 时，未认证 302 到它（带 iKuai 同款参数） ----
-if [ "$backend" = "ikuai" ] && [ "$authed" != "1" ] && [ "$REQUEST_METHOD" != "POST" ] && [ -f "$WF_DIR/portal/templates/custom/index.html" ]; then
-	printf 'Status: 302 Found\r\n'
-	printf 'Location: /templates/custom/index.html?timestamp=%s&gwid=%s&user_ip=%s&mac=%s&router_ver=%s&firmware=%s\r\n' \
-		"$(date +%s)" "openwrt" "$ip" "$mac" "wifiauth-1.0" "openwrt"
-	printf '\r\n'
-	exit 0
-fi
 
 # ---- 渲染模板（default.html / custom.html 共用，占位符替换） ----
 render_tpl() {

@@ -15,7 +15,7 @@
     {{AUTHED}}    已认证块 HTML（已认证提示 + 继续上网 + 退出登录；未认证时为空）
     {{REMAIN}}    剩余有效期文字，如「有效期还剩 59m59s」
     {{REDIRECT}}  认证后跳转网址（uci wifiauth.main.redirect_url）
-    {{MODE}}      认证方式：password / click / voucher
+    {{MODE}}      第一个启用的认证方式：password / userpass / totp / voucher / trial
     {{STATE}}     guest（未认证）或 authed（已认证）
     {{LOGO}}      LOGO 图片（<img class="logo">；没设就空）
     {{CAROUSEL}}  轮播图（<div class="carousel">…；没设就空）

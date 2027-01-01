@@ -6,7 +6,7 @@
           o.devices  = { {ip=, mac=, name=}, ... }      -- 当前 LAN 设备（wf_devices.sh）
           o.bypassed = { [mac]=true, ... }              -- 已经在 bypass_mac 里的（打「已免认证」标记）
   提交：隐藏 input（name = cbid.wifiauth.main.pick_devices）的值 = 选中的 MAC，空格分隔。
-        保存并应用后由 commit_handler 写进 bypass_mac / allow_ip（pick_devices 不存 uci）。
+        保存并应用后由 commit_handler 写进 bypass_mac（pick_devices 不存 uci；免认证只认 MAC）。
   说明：点「选择设备…」才弹出列表（可搜索、可多选、全选/清空）；弹窗挂到 body 下，不依赖任何外部库。
 -%>
 <%+cbi/valueheader%>

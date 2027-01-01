@@ -55,10 +55,8 @@ body{min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC"
 .mbtn .mtxt small{font-size:11px;opacity:.85}
 .m-pw{background:linear-gradient(135deg,#12b76a,#34d399)}
 .m-userpass{background:linear-gradient(135deg,#4f6ef7,#7b8cff)}
-.m-click{background:linear-gradient(135deg,#0ea5e9,#22d3ee)}
+.m-totp{background:linear-gradient(135deg,#6366f1,#818cf8)}
 .m-trial{background:linear-gradient(135deg,#f43f5e,#fb7185)}
-.m-countdown{background:linear-gradient(135deg,#f59e0b,#fbbf24)}
-.m-phone{background:linear-gradient(135deg,#7c3aed,#a78bfa)}
 .m-voucher{background:linear-gradient(135deg,#d97706,#f59e0b)}
 .mform{margin:2px 0 10px;padding:14px;border-radius:16px;background:#f8fafc;border:1px solid var(--line)}
 .mform input{width:100%;padding:11px 13px;border:1px solid #cbd5e1;border-radius:10px;font-size:16px;outline:none;margin-bottom:8px;background:#fff;color:var(--ink)}
@@ -73,11 +71,6 @@ body{min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC"
   color:#fff;text-decoration:none;font-weight:600;box-shadow:0 8px 18px rgba(18,183,106,.25)}
 .authed .logout{display:inline-block;margin-top:12px;font-size:13px;color:#6b7280}
 .foot{margin:18px 22px 0;text-align:center;font-size:11px;color:#9ca3af;word-break:break-all}
-/* 倒计时认证遮罩 */
-.cd-mask{position:fixed;inset:0;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;z-index:99}
-.cd-box{background:#fff;border-radius:20px;padding:26px 34px;text-align:center;min-width:200px;box-shadow:0 20px 60px rgba(0,0,0,.3)}
-.cd-num{font-size:46px;font-weight:800;color:#2563eb;line-height:1.1}
-.cd-tip{font-size:13px;color:#6b7280;margin-top:8px}
 </style>
 </head>
 <body>
@@ -140,28 +133,6 @@ body{min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC"
         var inp = f.querySelector('input:not([type=hidden])');
         if (inp) try { inp.focus(); } catch (e) {}
       }
-    });
-  }
-  // ===== 倒计时认证：点按钮后先倒计时，结束自动提交 =====
-  var cd = document.getElementById('mf-countdown');
-  if (cd) {
-    var secs = parseInt(cd.getAttribute('data-sec') || '10', 10);
-    if (!(secs > 0)) secs = 10;
-    cd.addEventListener('submit', function (ev) {
-      if (cd.getAttribute('data-done') === '1') return;
-      ev.preventDefault();
-      var left = secs;
-      var mask = document.createElement('div');
-      mask.className = 'cd-mask';
-      mask.innerHTML = '<div class="cd-box"><div class="cd-num"></div><div class="cd-tip">倒计时结束后自动认证上网</div></div>';
-      document.body.appendChild(mask);
-      var num = mask.querySelector('.cd-num');
-      num.textContent = left;
-      var t = setInterval(function () {
-        left--;
-        if (left <= 0) { clearInterval(t); cd.setAttribute('data-done', '1'); cd.submit(); return; }
-        num.textContent = left;
-      }, 1000);
     });
   }
 })();

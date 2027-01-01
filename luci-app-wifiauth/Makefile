@@ -12,7 +12,7 @@ define Package/luci-app-wifiauth
   SECTION:=luci
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
-  TITLE:=LuCI support for wifiauth (captive portal WiFi auth)
+  TITLE:=LuCI support for wifiauth (local captive portal WiFi auth)
   DEPENDS:=+wifiauth +luci-compat
   PKGARCH:=all
 endef
@@ -31,7 +31,6 @@ define Package/luci-app-wifiauth/install
 	$(INSTALL_DATA) ./root/usr/lib/lua/luci/model/cbi/wifiauth.lua $(1)/usr/lib/lua/luci/model/cbi/wifiauth.lua
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/view/wifiauth
 	$(INSTALL_DATA) ./root/usr/lib/lua/luci/view/wifiauth/picker.htm $(1)/usr/lib/lua/luci/view/wifiauth/picker.htm
-	$(INSTALL_DATA) ./root/usr/lib/lua/luci/view/wifiauth/mode.htm $(1)/usr/lib/lua/luci/view/wifiauth/mode.htm
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
 	$(INSTALL_DATA) ./root/usr/share/rpcd/acl.d/luci-app-wifiauth.json $(1)/usr/share/rpcd/acl.d/luci-app-wifiauth.json
 endef

@@ -1,16 +1,11 @@
 -- luci-app-wifiauth: 配置页（CBI，需要 luci-compat）
 --
--- 仿爱快「WiFi 认证」设置页。两种认证模式（backend）：
---   local  本地模拟：插件自带认证页（认证页外观 / 认证方式 / 终端展示 都在本页设置）
---   ikuai  爱快云认证：设备绑定爱快云；认证方式和认证页模板在爱快云后台设置，本页只填绑定信息
---
--- 显示逻辑：view/wifiauth/mode.htm（按 backend 给行/整块 section 加 wf-off class 隐藏；
---   不删 DOM → 隐藏的字段照常提交，切换模式不会把配置清空）。
---   注意：不能用 CBI 的 depends —— depends 会把不匹配的行从 DOM 里删掉，保存时字段不提交，
---   rmempty 的字段会被 uci 删掉（切一次模式丢一堆配置）。
--- 设备免认证多选：view/wifiauth/picker.htm（点开弹窗勾选 → 保存后由 commit_handler 写进 bypass_mac / allow_ip）
+-- WiFi 认证设置页（纯本地认证，已取消爱快云）：
+--   认证页外观 / 认证方式（密码·用户·试用·上网码·动态验证码 TOTP）/ 已认证设备 / 免认证 MAC（只认 MAC）
+-- 设备免认证多选：view/wifiauth/picker.htm（点开弹窗勾选 → 保存后由 commit_handler 写进 bypass_mac）
 -- 认证页图片（头像 / LOGO / 背景图 / 轮播图）：FileUpload 上传到 /etc/luci-uploads（LuCI 自带 cgi-upload），
 --   保存时由 commit_handler 校验（文件头 + ≤2MB）后拷进 /usr/share/wifiauth/portal/img/，uci 里存 /img/xxx 路径。
+-- 动态验证码（TOTP）：密钥存 uci totp_secret（后台自动生成），本页展示 otpauth:// 链接和密钥、可重新生成。
 
 local m, s, o
 
@@ -27,16 +22,38 @@ local function attr(s)
 	return s
 end
 
--- 爱快云 rclink 保活进程（ikrclink.lua）在不在跑 → 爱快云「在线」状态
-local function rclink_alive()
-	local f = io.open("/tmp/wifiauth/ikrclink.pid", "r")
-	if not f then return false end
-	local pid = (f:read("*l") or ""):gsub("%D", ""); f:close()
-	if pid == "" then return false end
-	local cf = io.open("/proc/" .. pid .. "/cmdline", "r")
-	if not cf then return false end
-	local cmd = cf:read("*a") or ""; cf:close()
-	return cmd:find("ikrclink", 1, true) ~= nil
+-- 支持的认证方式（和 portal CGI、wifiauth.config 保持同步；一键/倒计时/手机认证已删除）
+local METHOD_LABEL = {
+	["password"] = "密码认证", userpass = "用户认证", trial = "试用认证",
+	voucher = "上网码认证", totp = "动态验证码"
+}
+
+-- 生成 32 位 base32（A-Z2-7）随机密钥（TOTP 用；和 wifiauth.sh 的 wf_totp_gen 同款）
+local function gen_totp_secret()
+	local s = luci.sys.exec("tr -dc 'A-Z2-7' < /dev/urandom 2>/dev/null | head -c 32")
+	s = (s or ""):gsub("%s", "")
+	if #s >= 16 then return s end
+	return nil
+end
+
+-- 动态验证码（TOTP）信息块：密钥 + otpauth:// 链接 + 使用说明
+local function totp_html()
+	local sec = uci_get("totp_secret"):gsub("%s", "")
+	local iss = uci_get("totp_issuer"):gsub("[^%w%._%-]", "")
+	if iss == "" then iss = "wifiauth" end
+	if sec == "" or not sec:match("^[A-Z2-7]+$") or #sec < 16 then
+		return '<span class="wf-dim">尚未生成密钥：点「保存并应用」或启用服务后由后台自动生成。</span>'
+	end
+	local uri = "otpauth://totp/" .. iss .. ":wifi?secret=" .. sec .. "&issuer=" .. iss
+		.. "&algorithm=SHA1&digits=6&period=30"
+	return '<div class="wf-note">'
+		.. '<div>用验证器 App（Google Authenticator / Microsoft Authenticator / 1Password 等）添加账号：</div>'
+		.. '<div>· 手动输入密钥：<code style="user-select:all">' .. attr(sec) .. '</code></div>'
+		.. '<div>· 或导入 otpauth 链接（点一下全选复制）：<br>'
+		.. '<input type="text" readonly value="' .. attr(uri) .. '" onclick="this.select()" '
+		.. 'style="width:100%;font-family:monospace;font-size:12px;padding:4px 6px;box-sizing:border-box"></div>'
+		.. '<div class="wf-dim">认证页选「动态验证码」，输入 App 里显示的 6 位动态码（每 30 秒变一次，允许 ±30 秒误差）。</div>'
+		.. '</div>'
 end
 
 -- 当前 LAN 设备列表（DHCP 租约 + ARP）: { {ip=, mac=, name=}, ... }
@@ -155,10 +172,7 @@ local function authed_html()
 		return '<span class="wf-dim">当前没有已认证的设备（认证页认证成功的设备会出现在这里，可取消认证 / 单独设置过期时间）</span>'
 	end
 	local db, ls = authdb(), leases()
-	local method_label = {
-		["password"] = "密码认证", userpass = "用户认证", click = "一键认证",
-		trial = "试用认证", countdown = "倒计时认证", phone = "手机认证", voucher = "上网码认证", ikuai = "爱快兼容"
-	}
+	local method_label = METHOD_LABEL
 	-- authdb 里一条记录的「认证方式 · 用户」显示文字
 	local function who_label(d)
 		local ml = method_label[d.method or ""] or (d.method or "")
@@ -216,26 +230,25 @@ for mac in uci_get("bypass_mac"):gmatch("%x%x:%x%x:%x%x:%x%x:%x%x:%x%x") do
 	bypassed[mac:lower()] = true
 end
 
--- 当前认证模式（页面首次加载时给「按模式显隐」的初始 CSS 用）
-local cur_backend = uci_get("backend")
-if cur_backend == "" then cur_backend = "local" end
-
--- 当前启用的认证方式（新字段 auth_methods；老配置没有这个字段 → 用旧 auth_mode 推）
+-- 当前启用的认证方式（auth_methods 列表；老配置没有这个字段 → 默认密码认证；已删除的方式自动过滤掉）
 -- 注意：uci 空值等于删字段，所以「一个都不启用」存的是特殊值 none
 local cur_methods = uci_get("auth_methods")
 if cur_methods == "none" then
 	cur_methods = ""
-elseif cur_methods == "" and luci.sys.exec("uci -q show wifiauth.main.auth_methods >/dev/null 2>&1 && echo y") ~= "y" then
-	local am = uci_get("auth_mode")
-	if am == "click" then cur_methods = "click"
-	elseif am == "voucher" then cur_methods = "voucher"
-	else cur_methods = "password" end
+elseif cur_methods == "" then
+	cur_methods = "password"
+else
+	local kept = {}
+	for tok in cur_methods:gmatch("%S+") do
+		if METHOD_LABEL[tok] then kept[#kept + 1] = tok end
+	end
+	cur_methods = table.concat(kept, " ")
 end
 
 m = Map("wifiauth", translate("WiFi 认证"),
-	translate("仿爱快的无线认证（captive portal）：没认证的设备只能打开认证页，认证通过后放行上网。只建自己的 nft 表，不动 fw4、不动 network、不动主 dnsmasq。"))
+	translate("本地无线认证（captive portal）：没认证、也不在免认证 MAC 名单里的设备只能打开认证页（自动弹窗），不能用网；认证通过或免认证 MAC 才放行上网。只建自己的 nft 表，不动 fw4、不动 network、不动主 dnsmasq。"))
 
--- ========== 基本设置（两种模式通用） ==========
+-- ========== 基本设置 ==========
 s = m:section(TypedSection, "wifiauth", translate("基本设置"))
 s.anonymous = true
 s.addremove = false
@@ -276,25 +289,8 @@ o.default = "3600"
 o.datatype = "uinteger"
 o.rmempty = false
 
--- ========== 认证模式（本地模拟 / 爱快云认证） ==========
-s = m:section(TypedSection, "wifiauth", translate("认证模式"))
-s.anonymous = true
-s.addremove = false
-
-o = s:option(ListValue, "backend", translate("认证模式"))
-o:value("local", translate("本地模拟（插件自带认证页，下面设置认证方式和外观）"))
-o:value("ikuai", translate("爱快云认证（绑定爱快云，认证方式在爱快云后台设置）"))
-o.default = "local"
-o.rmempty = false
-o.description = translate("选「本地模拟」→ 只显示本地认证页外观 / 认证方式 / 终端展示；选「爱快云认证」→ 只显示爱快云绑定和云端认证说明（认证方式去爱快云后台设置）。")
-
--- 纯前端显隐脚本（view/wifiauth/mode.htm），不存 uci
-o = s:option(DummyValue, "_wf_mode", nil)
-o.template = "wifiauth/mode"
-o.wf_backend = cur_backend
-
--- ========== 本地模拟 · 认证页外观（backend=local 才显示） ==========
-s = m:section(TypedSection, "wifiauth", translate("本地模拟 · 认证页外观"))
+-- ========== 认证页外观 ==========
+s = m:section(TypedSection, "wifiauth", translate("认证页外观"))
 s.anonymous = true
 s.addremove = false
 
@@ -374,18 +370,16 @@ o = s:option(Value, "redirect_url", translate("认证成功后跳转至"))
 o.default = "https://www.baidu.com"
 o.rmempty = true
 
--- ========== 本地模拟 · 认证方式（backend=local 才显示） ==========
-s = m:section(TypedSection, "wifiauth", translate("本地模拟 · 认证方式"))
+-- ========== 认证方式（全部本地判定） ==========
+s = m:section(TypedSection, "wifiauth", translate("认证方式"))
 s.anonymous = true
 s.addremove = false
 
 o = s:option(MultiValue, "auth_methods", translate("启用的认证方式（可多选，认证页按顺序出按钮）"))
 o:value("password", translate("密码认证（固定密码）"))
 o:value("userpass", translate("用户认证（账号 + 密码）"))
-o:value("click", translate("一键认证（点一下就行）"))
+o:value("totp", translate("动态验证码认证（TOTP：验证器 App 的 6 位动态码）"))
 o:value("trial", translate("试用认证（限时试用）"))
-o:value("countdown", translate("倒计时认证（倒计时结束自动认证）"))
-o:value("phone", translate("手机认证（手机号 + 可选验证码）"))
 o:value("voucher", translate("上网码认证（一次性卡密）"))
 o.default = cur_methods
 o.rmempty = true
@@ -397,7 +391,7 @@ o.cfgvalue = function(self, section)
 	if v ~= "" and v ~= "none" then return v end
 	return cur_methods
 end
-o.description = translate("选中的方式都会出现在认证页「选择联网方式」里，用户自己点。微信 / QQ / 微博这类 OAuth 认证需要第三方平台密钥，本地模拟做不了，要用请选「爱快云认证」。")
+o.description = translate("选中的方式都会出现在认证页「选择联网方式」里，用户自己点。一键认证 / 倒计时认证 / 手机认证已移除；动态验证码（TOTP）用验证器 App 里的 6 位动态码认证，密钥和 otpauth 链接见下面。")
 
 o = s:option(Value, "password", translate("密码认证 · 认证密码"))
 o.password = true
@@ -416,23 +410,28 @@ o = s:option(Flag, "trial_once", translate("试用认证 · 每台设备只能�
 o.default = "1"
 o.rmempty = false
 
-o = s:option(Value, "countdown_sec", translate("倒计时认证 · 倒计时秒数"))
-o.default = "10"
-o.datatype = "uinteger"
-o.rmempty = true
-
-o = s:option(Value, "phone_code", translate("手机认证 · 固定验证码"),
-	translate("留空 = 只校验手机号格式；填了 = 必须输对这个验证码（本地没有短信网关）"))
-o.rmempty = true
-
 o = s:option(DynamicList, "vouchers", translate("上网码认证 · 卡密列表"),
 	translate("一张只能用一次，用完自动删"))
 o.rmempty = true
 
--- ========== 本地模拟 · 已认证设备（backend=local 才显示） ==========
+o = s:option(Value, "totp_issuer", translate("动态验证码 · 验证器里显示的名称（issuer）"),
+	translate("字母、数字和 . _ -，默认 wifiauth；改完保存后 otpauth 链接会跟着变"))
+o.default = "wifiauth"
+o.rmempty = true
+
+o = s:option(DummyValue, "_totp_info", translate("动态验证码 · 当前密钥 / otpauth 链接"))
+o.rawhtml = true
+o.value = function() return totp_html() end
+
+o = s:option(Flag, "totp_regen", translate("重新生成动态验证码密钥"),
+	translate("勾选后点「保存并应用」：旧密钥立即作废，需在验证器 App 里重新添加新的密钥 / otpauth 链接"))
+o.rmempty = true
+o.write = function(self, section, value) return true end
+
+-- ========== 已认证设备 ==========
 -- 显示当前已认证的 IP / MAC / 认证方式 / 用户 / 剩余有效期；可「取消认证」（设备需重新认证）和「设置过期时间」
 -- 注意：这些按钮会提交整个表单（= 保存），commit_handler 里按 auth_op 处理，且没改配置时不重启服务
-s = m:section(TypedSection, "wifiauth", translate("本地模拟 · 已认证设备"))
+s = m:section(TypedSection, "wifiauth", translate("已认证设备"))
 s.anonymous = true
 s.addremove = false
 
@@ -445,110 +444,22 @@ o = s:option(Flag, "ios_mac_inherit", translate("iPhone 私有地址轮换免重
 o.default = "1"
 o.rmempty = false
 
--- ========== 本地模拟 · 终端展示（backend=local 才显示） ==========
-s = m:section(TypedSection, "wifiauth", translate("本地模拟 · 终端展示"))
-s.anonymous = true
-s.addremove = false
-
-o = s:option(Flag, "popup_apple", translate("苹果 Portal 页面弹出"),
-	translate("关掉 = 苹果设备连上 WiFi 不自动弹认证页"))
-o.default = "1"
-o.rmempty = false
-
-o = s:option(Flag, "popup_android", translate("安卓 Portal 页面弹出"),
-	translate("关掉 = 安卓设备连上 WiFi 不自动弹认证页"))
-o.default = "1"
-o.rmempty = false
-
--- ========== 爱快云认证（backend=ikuai 才显示） ==========
--- 认证方式不在这里设：去爱快云后台 → WiFi 认证 里设；这里只管绑定 + 看模板
-s = m:section(TypedSection, "wifiauth", translate("爱快云认证"))
-s.anonymous = true
-s.addremove = false
-
-o = s:option(DummyValue, "_cloud_status", translate("绑定状态"))
-o.rawhtml = true
-o.value = function()
-	local gwid = uci_get("cloud_gwid"):gsub("[^%w]", "")
-	if uci_get("cloud_bound") == "1" then
-		local link = rclink_alive()
-			and '<span class="wf-tag wf-tag-ok">在线</span> <span class="wf-dim">云连接保活中（rclink）</span>'
-			or '<span class="wf-tag wf-tag-warn">未连接</span> <span class="wf-dim">保存并应用 / 重启 wifiauth 后自动连（需要 curl）</span>'
-		return '<span class="wf-tag wf-tag-ok">✅ 已绑定爱快云</span>'
-			.. (gwid ~= "" and ('<div class="wf-dim">GWID：' .. gwid .. '</div>') or "")
-			.. '<div class="wf-dim">云连接：' .. link .. '</div>'
-	end
-	return '<span class="wf-tag wf-tag-warn">未绑定</span> <span class="wf-dim">把爱快云「添加设备」里的绑定码填到下面「绑定码」→ 保存并应用</span>'
-end
-
-o = s:option(Value, "cloud_gwid", translate("GWID"))
-o.rmempty = true
-o.placeholder = "留空 = 绑定时自动生成"
-o.description = translate("设备唯一标识（32 位 hex）。留空的话绑定时自动生成并保存。")
--- 不交给 CBI 直接写 uci：留空时 CBI 会把自动生成的 GWID 删掉；统一在 commit_handler 里处理
-o.write = function(self, section, value) return true end
-
-o = s:option(Value, "cloud_bind_code", translate("绑定码"))
-o.rmempty = true
-o.description = translate("爱快云 → 项目 → 添加设备 里复制的绑定码，粘这里 → 保存并应用 会自动绑定（绑定完自动清空这一格）")
--- 不存 uci：只在 commit_handler 里读表单值去绑定
-o.write = function(self, section, value) return true end
-
-o = s:option(DummyValue, "_cloud_note", translate("认证方式"))
-o.rawhtml = true
-o.value = function()
-	return '<div class="wf-note">'
-		.. '<b>认证方式在爱快云后台设置</b>（微信连 WiFi / 手机号短信 / 一键认证 / 账号密码 / 优惠券…），本插件不在本地设置认证方式。'
-		.. '<ol>'
-		.. '<li>爱快云后台 → 项目 → 添加设备 → 复制绑定码 → 填到上面「绑定码」→ 保存并应用（自动绑定）。</li>'
-		.. '<li>爱快云后台 → WiFi 认证：设置认证方式、认证页模板。</li>'
-		.. '<li>云端下发的认证模板（webauth.zip 里的 templates/custom/*.html）解压到 <code>/usr/share/wifiauth/portal/templates/custom/</code>，插件直接用它渲染认证页。</li>'
-		.. '</ol>'
-		.. '<div class="wf-dim">当前已对接：爱快云设备绑定 + iKuai 认证模板协议（/Action/webauth-up）。微信连 WiFi / 短信这类云端判定还没接通，模板里的固定密码 / 一键 / 试用由插件本地兼容判定。</div>'
-		.. '<a href="https://yun.ikuai8.com/" target="_blank" rel="noopener">打开爱快云后台 ↗</a>'
-		.. '</div>'
-end
-
-o = s:option(DummyValue, "_cloud_tpl", translate("认证模板"))
-o.rawhtml = true
-o.value = function()
-	local n = tonumber(luci.sys.exec("ls -1 /usr/share/wifiauth/portal/templates/custom/ 2>/dev/null | wc -l")) or 0
-	if n <= 0 then
-		return '<span class="wf-tag wf-tag-warn">未安装</span> <span class="wf-dim">把 webauth.zip 里的 templates/custom/*.html 解压到 /usr/share/wifiauth/portal/templates/custom/</span>'
-	end
-	return '<span class="wf-tag wf-tag-ok">已安装 ' .. n .. ' 个模板文件</span> <span class="wf-dim">/usr/share/wifiauth/portal/templates/custom/</span>'
-end
-
--- ========== 免认证设置（两种模式通用：本地 nft 白名单） ==========
+-- ========== 免认证设置（只看 MAC：免认证 MAC 白名单） ==========
 s = m:section(TypedSection, "wifiauth", translate("免认证设置"))
 s.anonymous = true
 s.addremove = false
 
 o = s:option(Value, "pick_devices", translate("选择设备加入免认证（弹窗多选）"))
-o.description = translate("点「选择设备…」→ 弹窗里勾选（可多选）→ 确定 → 保存并应用：自动把它的 MAC 加进「免认证 MAC」、IP 加进「公网 IP 白名单」")
+o.description = translate("点「选择设备…」→ 弹窗里勾选（可多选）→ 确定 → 保存并应用：自动把它的 MAC 加进「免认证 MAC」。免认证只认 MAC，不再有 IP / 域名白名单。")
 o.rmempty = true
 o.template = "wifiauth/picker"
 o.devices = get_devices()
 o.bypassed = bypassed
--- 不存 uci：值只在表单里，保存时由 commit_handler 读出来写进 bypass_mac / allow_ip
+-- 不存 uci：值只在表单里，保存时由 commit_handler 读出来写进 bypass_mac
 o.write = function(self, section, value) return true end
 
 o = s:option(DynamicList, "bypass_mac", translate("免认证 MAC"),
-	translate("这些 MAC 不用认证直接上网（例：aa:bb:cc:dd:ee:ff）"))
-
-o = s:option(DynamicList, "bypass_ip", translate("免认证 IP（三层客户端）"),
-	translate("这些 IP 从隧道（wg0 / tailscale0）进来时不用认证、直接放行（例：192.168.10.2，WireGuard 对端）；br-lan 上的设备还是按 MAC 免认证"))
-o.datatype = "ip4addr"
-o.rmempty = true
-
-o = s:option(DynamicList, "allow_ip", translate("公网 IP 白名单"),
-	translate("这些 IP 不认证也能访问"))
-
-o = s:option(DynamicList, "allow_domain", translate("域名白名单（HTTP）"),
-	translate("不认证也能访问这些域名的 HTTP（每行一个域名，例：qq.com）"))
-
-o = s:option(DynamicList, "allow_domain_https", translate("HTTPS 域名白名单"),
-	translate("不认证也能访问这些域名的 HTTPS（每行一个域名，例：baidu.com）"))
+	translate("这些 MAC 不用认证直接上网（例：aa:bb:cc:dd:ee:ff）；不在列表里又没认证的设备只能看认证页，不能用网"))
 
 -- ============================================================================
 -- 认证页图片上传的小工具（commit_handler 用）
@@ -589,12 +500,12 @@ local function copy_file(src, dst)
 	return ok and true or false
 end
 
--- 保存后（Save / Save & Apply 都会走到）：把弹窗选中的设备写进白名单；处理爱快云绑定；重启服务
+-- 保存后（Save / Save & Apply 都会走到）：把弹窗选中的设备写进免认证 MAC；维护 TOTP 密钥；清理遗留配置；重启服务
 -- ⚠ 为什么用 commit_handler 而不是 on_after_commit：
 --    1) 新版 LuCI(25.12) 的 uci 是 rpcd 会话暂存（ubus），命令行 `uci` 看不到表单刚提交的值；
 --       所以统一用 luci.model.uci（self.uci）读写（23.05/24.10 是 libuci 游标，同一套 API 也适用）。
 --    2) CBI 跑完 on_after_commit 后会再 parse 一遍表单（Node.parse(self,true)），会把表单里的旧
---       bypass_mac / allow_ip 重新写回去；commit_handler 在这之后才跑，这时候改的才是最终值。
+--       bypass_mac 重新写回去；commit_handler 在这之后才跑，这时候改的才是最终值。
 m.commit_handler = function(self, state)
 	local uci = self.uci
 	local function fv(name)
@@ -603,9 +514,8 @@ m.commit_handler = function(self, state)
 		return type(v) == "string" and v or ""
 	end
 
-	-- ⓪ 认证方式多选：显式写入（一个都没选时写空串 → 认证页显示「没启用任何认证方式」，
-	--    不能删掉字段，否则 CGI 会回退到老 auth_mode 又冒出认证方式）
-	local VALID_METHODS = { ["password"] = true, userpass = true, click = true, trial = true, countdown = true, phone = true, voucher = true }
+	-- ⓪ 认证方式多选：显式写入（一个都没选时写 none；不能删掉字段，否则 CGI 会回退默认密码认证）
+	local VALID_METHODS = { ["password"] = true, userpass = true, totp = true, trial = true, voucher = true }
 	local am_raw = luci.http.formvalue("cbid.wifiauth.main.auth_methods")
 	local am_list = {}
 	if type(am_raw) == "table" then
@@ -616,7 +526,7 @@ m.commit_handler = function(self, state)
 	if #am_list > 0 then
 		uci:set_list("wifiauth", "main", "auth_methods", am_list)
 	else
-		-- uci 空值 = 删字段（CGI 会回退老 auth_mode）→ 写特殊值 none 表示「真的一个都不启用」
+		-- uci 空值 = 删字段（CGI 会回退默认密码认证）→ 写特殊值 none 表示「真的一个都不启用」
 		uci:set("wifiauth", "main", "auth_methods", "none")
 	end
 
@@ -709,48 +619,49 @@ m.commit_handler = function(self, state)
 	-- 记录「配置有没有真的变」：没变就不重启服务（点「取消认证 / 设置过期」时整个表单也会提交一遍）
 	local need_restart = self.changed
 
-	-- ① GWID：表单里填了就存；留空不动（绑定时 ikcloud.sh 会自动生成）
-	local gwid = fv("cloud_gwid"):gsub("[^0-9a-fA-F]", ""):lower()
-	if #gwid >= 16 then uci:set("wifiauth", "main", "cloud_gwid", gwid) end
+	-- ① 动态验证码（TOTP）密钥：
+	--    - 勾了「重新生成」→ 生成新密钥覆盖旧密钥（旧密钥作废），需重启服务
+	--    - 没勾但 uci 里没有/格式非法 → 自动生成一份补上（首次保存即得）
+	--    - 勾选框本身不写 uci
+	local cur_sec = uci:get("wifiauth", "main", "totp_secret") or ""
+	if fv("totp_regen") == "1" then
+		local ns = gen_totp_secret()
+		if ns then
+			uci:set("wifiauth", "main", "totp_secret", ns)
+			need_restart = true
+		end
+	elseif not (type(cur_sec) == "string" and #cur_sec >= 16 and cur_sec:match("^[A-Z2-7]+$")) then
+		local ns = gen_totp_secret()
+		if ns then
+			uci:set("wifiauth", "main", "totp_secret", ns)
+			need_restart = true
+		end
+	end
+	uci:delete("wifiauth", "main", "totp_regen")
 
-	-- ② 设备弹窗多选：选中的 MAC → bypass_mac；对应 IP → allow_ip（去重，反复保存不会越加越多）
+	-- ② 设备弹窗多选：选中的 MAC → bypass_mac（去重，反复保存不会越加越多）；免认证只认 MAC
 	local picks = fv("pick_devices"):lower()
 	if picks ~= "" then
 		local macs = uci:get_list("wifiauth", "main", "bypass_mac") or {}
-		local ips  = uci:get_list("wifiauth", "main", "allow_ip") or {}
-		local have_mac, have_ip = {}, {}
+		local have_mac = {}
 		for _, m in ipairs(macs) do have_mac[tostring(m):lower()] = true end
-		for _, i in ipairs(ips) do have_ip[tostring(i)] = true end
-		-- 当前 LAN 设备表：MAC → IP（wf_devices.sh 输出：IP MAC 名字）
-		local mac2ip = {}
-		for line in (luci.sys.exec("/usr/share/wifiauth/wf_devices.sh 2>/dev/null") or ""):gmatch("[^\n]+") do
-			local ip, mac = line:match("^(%S+)%s+(%S+)")
-			if ip and mac then mac2ip[mac:lower()] = ip end
-		end
 		for mac in picks:gmatch("%x%x:%x%x:%x%x:%x%x:%x%x:%x%x") do
 			if not have_mac[mac] then
 				macs[#macs + 1] = mac
 				have_mac[mac] = true
 			end
-			local ip = mac2ip[mac]
-			if ip and ip:match("^%d+%.%d+%.%d+%.%d+$") and not have_ip[ip] then
-				ips[#ips + 1] = ip
-				have_ip[ip] = true
-			end
 		end
 		uci:set_list("wifiauth", "main", "bypass_mac", macs)
-		uci:set_list("wifiauth", "main", "allow_ip", ips)
 	end
 
-	-- ③ 爱快云绑定：填了绑定码（≥16 位 hex）→ 先把表单值落盘（ikcloud.sh 用命令行 uci，才看得到 GWID）
-	--    → 调 ikcloud.sh bind → 把绑定结果写回会话（免得后面的提交把它冲掉）
-	local code = fv("cloud_bind_code"):gsub("[^0-9a-fA-F]", "")
-	if #code >= 16 then
-		uci:commit("wifiauth")
-		luci.sys.call("mkdir -p /tmp/wifiauth; /usr/share/wifiauth/ikcloud.sh bind '" .. code .. "' >/tmp/wifiauth/ikcloud.log 2>&1")
-		local bound = luci.sys.exec("uci -q get wifiauth.main.cloud_bound 2>/dev/null | tr -d '\\n'")
-		uci:set("wifiauth", "main", "cloud_bound", (bound == "1") and "1" or "0")
-		need_restart = true
+	-- ③ 清理已删除功能的遗留 uci 键（爱快云 / 免认证 IP / 公网 IP 与域名白名单 / 弹窗开关 / 旧模式与旧认证方式参数）
+	for _, k in ipairs({
+		"backend", "cloud_gwid", "cloud_bound", "cloud_bind_code",
+		"auth_mode", "countdown_sec", "phone_code",
+		"bypass_ip", "allow_ip", "allow_domain", "allow_domain_https",
+		"popup_apple", "popup_android",
+	}) do
+		pcall(function() uci:delete("wifiauth", "main", k) end)
 	end
 
 	-- ④ 把上面的改动落盘（25.12：提交 rpcd 会话里的 uci 暂存；23.05：libuci 游标 commit）

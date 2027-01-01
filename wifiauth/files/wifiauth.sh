@@ -2,18 +2,23 @@
 # ============================================================================
 # wifiauth.sh —— OpenWrt 仿爱快「WiFi 认证」（captive portal）核心脚本
 #
-#   用法: wifiauth.sh start|stop|restart|status|reload
+#   用法: wifiauth.sh start|stop|restart|status|reload|totp|totp-new
+#         （totp 打印动态验证码 otpauth:// 链接；totp-new 重新生成密钥并打印）
 #
 #   设计原则（用户要求：不能影响 OpenWrt 别的功能和网络）：
 #     1. 只建自己的 nftables 表 `inet wifiauth`，绝不改 fw4 的表/规则；
 #     2. 只匹配 iifname = lan_iface（默认 br-lan）+ 附加的三层接口（lan_extra，如 wg0 / tailscale0），
-#        别的接口/VLAN 一点不碰；三层接口没有 MAC，按 ip saddr 用 auth_ip / bypass_ip 集合匹配；
-#     3. 已认证/白名单设备用 `return` 把包还给 fw4 原规则（不 accept，免得绕过 fw4）；
+#        别的接口/VLAN 一点不碰；三层接口没有 MAC，自动按 ip saddr 用 auth_ip 集合匹配；
+#     3. 已认证（MAC 在 auth / 三层 IP 在 auth_ip）或免认证 MAC（bypass 集合）用 `return`
+#        把包还给 fw4 原规则（不 accept，免得绕过 fw4）；其余**一律**只能看认证页、不能用网；
 #     4. stop 把 nft 表、dnsmasq/uhttpd 实例、临时文件全清 → 网络立刻恢复原样；
 #     5. 不改 /etc/config/network、/etc/config/firewall、主 dnsmasq 配置；
 #        劫持用 dnsmasq 是单独实例（<lan_ip>:<dns_port>），认证页是单独 uhttpd 实例（:portal_port）。
 #
-#   依赖：nftables(fw4) 的 nft 命令、dnsmasq、uhttpd、iproute2(ip)、busybox。
+#   认证方式（全部本地判定，没有爱快云）：密码 / 用户认证 / 试用 / 上网码 / 动态验证码（TOTP）。
+#   动态验证码的密钥由后台生成（uci totp_secret，工具函数 wf_totp_*），验证用 openssl HMAC-SHA1。
+#
+#   依赖：nftables(fw4) 的 nft 命令、dnsmasq、uhttpd、iproute2(ip)、busybox、openssl-util（TOTP 校验）。
 #   适用：OpenWrt 22.03+（fw4 / nftables）。21.02 及更早用 iptables，不适用。
 # ============================================================================
 
@@ -21,7 +26,6 @@ WF_DIR=/usr/share/wifiauth
 WF_TMP=/tmp/wifiauth
 WF_PID_UHTTPD="$WF_TMP/uhttpd.pid"
 WF_PID_DNS="$WF_TMP/dnsmasq.pid"
-WF_PID_RC="$WF_TMP/ikrclink.pid"
 WF_LOG="$WF_TMP/wifiauth.log"
 WF_AUTHDB="$WF_TMP/authdb"          # 已认证设备记录：mac|ip|方式|用户|过期时间戳(0=永久)|主机名|认证时间
 WF_AUTH_CACHE="$WF_TMP/auth_cache"  # restart 前把 auth 集合快照存这里，start 后恢复（改配置不掉线）
@@ -72,6 +76,114 @@ wf_mac_by_ip() {
 		$1 == ip { for (i = 1; i <= NF; i++) if ($i == "lladdr") { print tolower($(i + 1)); exit } }'
 }
 
+# ---- 动态验证码（TOTP，RFC 6238：HMAC-SHA1 / 6 位 / 30 秒；兼容 Google Authenticator 等）----
+# 密钥存 uci wifiauth.main.totp_secret（base32，字符表 A-Z2-7，32 位 = 160 bit，由后台生成）；
+# 验证器 App 扫/导入 otpauth://totp/<issuer>:wifi?secret=...&issuer=<issuer>&algorithm=SHA1&digits=6&period=30
+# 依赖 openssl 命令（OpenWrt 包 openssl-util）算 HMAC-SHA1；没装 openssl 时 wf_totp_verify 直接返回失败。
+wf_totp_secret() { wf_uci totp_secret; }
+
+# 生成新的随机密钥并写入 uci（输出现有/新密钥）
+wf_totp_gen() {
+	local s
+	s="$(tr -dc 'A-Z2-7' < /dev/urandom 2>/dev/null | head -c 32)"
+	[ "${#s}" -eq 32 ] || return 1
+	uci -q set "wifiauth.main.totp_secret=$s" || return 1
+	uci -q commit wifiauth
+	printf '%s' "$s"
+}
+
+# 取密钥；还没有（或格式不对）就自动生成一个
+wf_totp_ensure() {
+	local s
+	s="$(wf_totp_secret | tr -d ' \r\n')"
+	case "$s" in
+		''|*[!A-Z2-7]*) s="" ;;
+	esac
+	[ "${#s}" -ge 16 ] || s="$(wf_totp_gen)" || return 1
+	printf '%s' "$s"
+}
+
+# 验证器里显示的发行方名称（只留字母数字和 . _ -，防注入 otpauth URI）
+wf_totp_issuer() {
+	local v
+	v="$(wf_uci totp_issuer | tr -cd 'A-Za-z0-9._-')"
+	[ -n "$v" ] || v="wifiauth"
+	printf '%s' "$v"
+}
+
+# 拼 otpauth:// 链接（密钥没生成时返回失败）
+wf_totp_uri() {
+	local sec iss
+	sec="$(wf_totp_secret | tr -d ' \r\n')"
+	case "$sec" in ''|*[!A-Z2-7]*) return 1 ;; esac
+	iss="$(wf_totp_issuer)"
+	printf 'otpauth://totp/%s:wifi?secret=%s&issuer=%s&algorithm=SHA1&digits=6&period=30' "$iss" "$sec" "$iss"
+}
+
+# base32（A-Z2-7）→ 十六进制字符串（awk 实现，不依赖 base32 命令）
+wf_base32_to_hex() {
+	printf '%s' "$1" | awk '
+	BEGIN { up = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567" }
+	{
+		s = toupper($0); buf = 0; bits = 0; hex = ""
+		for (i = 1; i <= length(s); i++) {
+			c = substr(s, i, 1)
+			v = index(up, c) - 1
+			if (v < 0) exit 1
+			buf = buf * 32 + v; bits += 5
+			while (bits >= 8) {
+				bits -= 8
+				byte = int(buf / (2 ^ bits))
+				buf = buf - byte * (2 ^ bits)
+				hex = hex sprintf("%02x", byte)
+			}
+		}
+		printf "%s", hex
+	}'
+}
+
+# 算某个时间片（step = unix时间/30）的 6 位动态码：wf_totp_code_at <base32密钥> <step>
+wf_totp_code_at() {
+	local sec="$1" step="$2" keyhex b0 b1 b2 b3 digest
+	command -v openssl >/dev/null 2>&1 || return 1
+	keyhex="$(wf_base32_to_hex "$sec")" || return 1
+	[ -n "$keyhex" ] || return 1
+	b0=$(( (step >> 24) & 255 )); b1=$(( (step >> 16) & 255 ))
+	b2=$(( (step >> 8) & 255 ));  b3=$(( step & 255 ))
+	# 消息 = 8 字节大端计数（前 4 字节恒 0）→ openssl HMAC-SHA1（hexkey 传二进制密钥）
+	digest="$( { printf '\000\000\000\000'
+		printf "\\$(printf '%03o' "$b0")\\$(printf '%03o' "$b1")\\$(printf '%03o' "$b2")\\$(printf '%03o' "$b3")"
+	} | openssl dgst -sha1 -mac HMAC -macopt "hexkey:$keyhex" 2>/dev/null | sed 's/.*= *//' | tr -d ' \r\n' )"
+	[ -n "$digest" ] || return 1
+	# 动态截断（RFC 4226 §5.3）→ 6 位十进制
+	printf '%s' "$digest" | awk '
+	function h2d(c) { return index("0123456789abcdef", c) - 1 }
+	{
+		h = tolower($0); nb = 0
+		if (length(h) != 40) exit 1
+		for (i = 1; i <= 40; i += 2) { b[nb] = h2d(substr(h, i, 1)) * 16 + h2d(substr(h, i + 1, 1)); nb++ }
+		off = b[nb - 1] % 16
+		code = (b[off] % 128) * 16777216 + b[off + 1] * 65536 + b[off + 2] * 256 + b[off + 3]
+		printf "%06d", code % 1000000
+	}'
+}
+
+# 校验动态验证码（允许前后各 1 个时间片 = 时钟差 ±30 秒）：wf_totp_verify <6位码>
+wf_totp_verify() {
+	local code="$1" sec now step d c
+	case "$code" in [0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) return 1 ;; esac
+	command -v openssl >/dev/null 2>&1 || return 1
+	sec="$(wf_totp_secret | tr -d ' \r\n')"
+	case "$sec" in ''|*[!A-Z2-7]*) return 1 ;; esac
+	now="$(date +%s)"
+	step=$(( now / 30 ))
+	for d in -1 0 1; do
+		c="$(wf_totp_code_at "$sec" $(( step + d )) 2>/dev/null)"
+		[ -n "$c" ] && [ "$code" = "$c" ] && return 0
+	done
+	return 1
+}
+
 # ---- nft 规则 ----
 # 只建自己的表；三条链，按优先级从早到晚：
 #   1) early（filter hook prerouting priority raw - 10 = -310）：未认证流量的「总闸」，比 OpenClash 的
@@ -80,11 +192,12 @@ wf_mac_by_ip() {
 #      为什么需要它：OpenClash 的 iptables nat PREROUTING 会把未认证客户端去外网的 TCP(443 等) REDIRECT
 #      到本机 mihomo(7892) —— 包进了 INPUT 不再走 forward，本表 forward 里的「443 reject / drop」拦不住，
 #      实测未认证客户端能直接打开 https://example.com。加了这个前置链，未认证流量根本到不了 OpenClash。
-#      已认证 / 免认证 / allow_ip 白名单的流量在 early 里直接 return，后面 OpenClash 照常工作。
+#      已认证 / 免认证 MAC（bypass）的流量在 early 里直接 return，后面 OpenClash 照常工作。
 #   2) prerouting（nat hook priority dstnat - 10 = -110）：DNS 53 → dns_port、HTTP 80 → portal_port 劫持。
 #   3) forward（filter hook priority filter - 10 = -10）：兜底拦截（正常已被 early 拦掉，留作双保险）。
-#   lan_iface（二层，有 MAC）：按 ether saddr 查 auth / bypass 集合
-#   extra 里的三层接口（wg0 / tailscale0，没有 MAC）：按 ip saddr 查 auth_ip / bypass_ip 集合（只处理 IPv4）
+#   lan_iface（二层，有 MAC）：按 ether saddr 查 auth / bypass 集合（免认证以 MAC 为准）
+#   extra 里的三层接口（wg0 / tailscale0，没有 MAC）：按 ip saddr 查 auth_ip 集合（只处理 IPv4；
+#     三层客户端没有 MAC 没法免认证，只能认证后按 IP 放行）
 wf_gen_nft() {
 	local iface="$1" dns_port="$2" portal_port="$3" tmo="$4" extra="$5" lan_ip="$6"
 	local auth_set ip_auth_set x pre_l3 fwd_l3 early_l3
@@ -116,21 +229,15 @@ wf_gen_nft() {
 	for x in $extra; do
 		pre_l3="$pre_l3
 		meta nfproto ipv4 iifname \"$x\" ip saddr @auth_ip return
-		meta nfproto ipv4 iifname \"$x\" ip saddr @bypass_ip return
-		meta nfproto ipv4 iifname \"$x\" ip daddr @allow_ip return
 		meta nfproto ipv4 iifname \"$x\" udp dport 53 dnat ip to $lan_ip:$dns_port
 		meta nfproto ipv4 iifname \"$x\" tcp dport 53 dnat ip to $lan_ip:$dns_port
 		meta nfproto ipv4 iifname \"$x\" tcp dport 80 redirect to :$portal_port"
 		fwd_l3="$fwd_l3
 		meta nfproto ipv4 iifname \"$x\" ip saddr @auth_ip return
-		meta nfproto ipv4 iifname \"$x\" ip saddr @bypass_ip return
-		meta nfproto ipv4 iifname \"$x\" ip daddr @allow_ip return
 		meta nfproto ipv4 iifname \"$x\" tcp dport 443 reject with tcp reset
 		meta nfproto ipv4 iifname \"$x\" drop"
 		early_l3="$early_l3
 		meta nfproto ipv4 iifname \"$x\" ip saddr @auth_ip return
-		meta nfproto ipv4 iifname \"$x\" ip saddr @bypass_ip return
-		meta nfproto ipv4 iifname \"$x\" ip daddr @allow_ip return
 		meta nfproto ipv4 iifname \"$x\" udp dport 53 return
 		meta nfproto ipv4 iifname \"$x\" tcp dport 53 return
 		meta nfproto ipv4 iifname \"$x\" tcp dport 80 return
@@ -147,19 +254,11 @@ ${ip_auth_set}
 	set bypass {
 		type ether_addr
 	}
-	set bypass_ip {
-		type ipv4_addr
-	}
-	set allow_ip {
-		type ipv4_addr
-	}
 	chain early {
 		type filter hook prerouting priority raw - 10; policy accept;
 		iifname "$iface" ether saddr @auth return
 		iifname "$iface" ether saddr @bypass return
-		iifname "$iface" meta nfproto ipv4 ip daddr @allow_ip return
 		iifname "$iface" meta nfproto ipv4 ip saddr @auth_ip return
-		iifname "$iface" meta nfproto ipv4 ip saddr @bypass_ip return
 		iifname "$iface" meta nfproto ipv4 ip daddr 255.255.255.255 udp dport 67 return
 		iifname "$iface" meta nfproto ipv4 ip daddr $lan_ip udp dport 67 return
 		iifname "$iface" meta nfproto ipv4 udp dport 53 return
@@ -177,9 +276,7 @@ ${ip_auth_set}
 		type nat hook prerouting priority dstnat - 10; policy accept;
 		iifname "$iface" ether saddr @auth return
 		iifname "$iface" ether saddr @bypass return
-		iifname "$iface" meta nfproto ipv4 ip daddr @allow_ip return
 		iifname "$iface" meta nfproto ipv4 ip saddr @auth_ip return
-		iifname "$iface" meta nfproto ipv4 ip saddr @bypass_ip return
 		meta nfproto ipv4 iifname "$iface" udp dport 53 redirect to :$dns_port
 		meta nfproto ipv4 iifname "$iface" tcp dport 53 redirect to :$dns_port
 		meta nfproto ipv4 iifname "$iface" tcp dport 80 redirect to :$portal_port${pre_l3}
@@ -188,9 +285,7 @@ ${ip_auth_set}
 		type filter hook forward priority filter - 10; policy accept;
 		iifname "$iface" ether saddr @auth return
 		iifname "$iface" ether saddr @bypass return
-		iifname "$iface" meta nfproto ipv4 ip daddr @allow_ip return
 		iifname "$iface" meta nfproto ipv4 ip saddr @auth_ip return
-		iifname "$iface" meta nfproto ipv4 ip saddr @bypass_ip return
 		iifname "$iface" meta nfproto ipv4 tcp dport 443 reject with tcp reset
 		iifname "$iface" drop${fwd_l3}
 	}
@@ -453,43 +548,12 @@ wf_kill_pidfile() {
 	rm -f "$f"
 }
 
-# 清掉自己的所有东西（nft 表 + 两个进程 + 爱快云保活进程 + 临时文件）
+# 清掉自己的所有东西（nft 表 + 两个进程 + 临时文件）
 wf_cleanup() {
 	nft delete table inet wifiauth 2>/dev/null
 	wf_kill_pidfile "$WF_PID_UHTTPD" uhttpd
 	wf_kill_pidfile "$WF_PID_DNS" dnsmasq
-	wf_kill_pidfile "$WF_PID_RC" ikrclink
 	rm -f "$WF_TMP/rules.nft" "$WF_TMP/dnsmasq.conf" "$WF_TMP/state"
-}
-
-# 把「公网 IP 白名单 + HTTP/HTTPS 域名白名单」解析成 IP，填进 allow_ip 集合
-# （未认证客户端访问这些 IP 时：nat 不重定向、forward 不 drop 不 reject → 直接放行）
-wf_sync_allow() {
-	local ip d
-	nft flush set inet wifiauth allow_ip 2>/dev/null
-	for ip in $(wf_uci allow_ip); do
-		nft add element inet wifiauth allow_ip "{ $ip }" 2>/dev/null
-	done
-	for d in $(wf_uci allow_domain) $(wf_uci allow_domain_https); do
-		for ip in $(nslookup "$d" 2>/dev/null | awk -F': ' '/^Address/ {print $2}' | grep -E '^[0-9.]+$'); do
-			nft add element inet wifiauth allow_ip "{ $ip }" 2>/dev/null
-		done
-	done
-	# 关掉「苹果/安卓自动弹认证页」= 把系统联网检测的域名放进白名单（设备拿到正常响应，就不会弹页）
-	if [ "$(wf_uci popup_apple)" = "0" ]; then
-		for d in captive.apple.com www.apple.com; do
-			for ip in $(nslookup "$d" 2>/dev/null | awk -F': ' '/^Address/ {print $2}' | grep -E '^[0-9.]+$'); do
-				nft add element inet wifiauth allow_ip "{ $ip }" 2>/dev/null
-			done
-		done
-	fi
-	if [ "$(wf_uci popup_android)" = "0" ]; then
-		for d in connectivitycheck.gstatic.com connectivitycheck.android.com; do
-			for ip in $(nslookup "$d" 2>/dev/null | awk -F': ' '/^Address/ {print $2}' | grep -E '^[0-9.]+$'); do
-				nft add element inet wifiauth allow_ip "{ $ip }" 2>/dev/null
-			done
-		done
-	fi
 }
 
 # ---- start / stop ----
@@ -509,6 +573,7 @@ wf_start() {
 
 	mkdir -p "$WF_TMP"
 	wf_cleanup   # 幂等：先把旧实例清掉
+	wf_totp_ensure >/dev/null 2>&1 || wf_log "WARN: totp secret generate failed"
 
 	# 端口占用检查（8080 这种常用端口可能被别的程序占了 → uhttpd 起不来）
 	if netstat -lnt 2>/dev/null | grep -qE "[:.]${portal_port}[[:space:]]"; then
@@ -537,19 +602,12 @@ wf_start() {
 	wf_gen_nft "$iface" "$dns_port" "$portal_port" "$tmo" "$extra" "$lan_ip"
 	nft -f "$WF_TMP/rules.nft" || { wf_log "ERROR: nft load failed"; echo "wifiauth: nft 规则加载失败"; return 1; }
 
-	# 2) 白名单：二层 MAC + 三层 IP（走 wg0 / tailscale0 进来的免认证客户端）
+	# 2) 免认证：只认 MAC（br-lan 二层设备）；三层隧道客户端没有 MAC，只能认证后按 IP 放行
 	for m in $(wf_uci bypass_mac); do
 		nft add element inet wifiauth bypass "{ $m }" 2>/dev/null
 	done
-	for m in $(wf_uci bypass_ip); do
-		case "$m" in *[!0-9.]*) continue ;; esac
-		nft add element inet wifiauth bypass_ip "{ $m }" 2>/dev/null
-	done
 
-	# 2.5) 免认证 IP / 域名白名单 → allow_ip 集合
-	wf_sync_allow
-
-	# 2.6) 恢复 restart 前快照下来的已认证设备（改配置 / 上传图片不会把在线设备踢下线）
+	# 2.5) 恢复 restart 前快照下来的已认证设备（改配置 / 上传图片不会把在线设备踢下线）
 	wf_restore_auth
 
 	# 3) 劫持用 dnsmasq（只监听 lan_ip:dns_port，所有域名都答 lan_ip）
@@ -574,17 +632,6 @@ EOF
 	start-stop-daemon -S -q -b -m -p "$WF_PID_UHTTPD" -x /usr/sbin/uhttpd -- \
 		-f -p "0.0.0.0:$portal_port" -h "$WF_DIR/portal" -x /cgi-bin -E /cgi-bin/portal \
 		-D -S -t 20 -T 20 -k 20 -n 8 -N 64 2>/dev/null
-
-	# 5) 爱快云 rclink 保活：只有 认证模式=爱快云认证(ikuai) 且 已绑定爱快云 才起
-	#    （让 爱快云 → 设备列表 显示「在线」；需要 lua(nixio) + curl + 客户端证书）
-	if [ "$(wf_uci backend)" = "ikuai" ] && [ "$(wf_uci cloud_bound)" = "1" ] && [ -n "$(wf_uci cloud_gwid)" ]; then
-		if [ -x /usr/bin/lua ] && [ -f "$WF_DIR/ikrclink.lua" ] && command -v curl >/dev/null 2>&1; then
-			start-stop-daemon -S -q -b -m -p "$WF_PID_RC" -x /usr/bin/lua -- "$WF_DIR/ikrclink.lua" 2>/dev/null
-			wf_log "rclink started"
-		else
-			wf_log "rclink skipped (need lua + curl + $WF_DIR/ikrclink.lua)"
-		fi
-	fi
 
 	echo "$lan_ip $iface $portal_port $dns_port $tmo" > "$WF_TMP/state"
 	[ -n "$extra" ] && echo "extra_ifaces=$extra" >> "$WF_TMP/state"
@@ -611,8 +658,6 @@ wf_status() {
 		nft list set inet wifiauth auth_ip 2>/dev/null | sed 's/.*elements = {//' | tr ',' '\n' | awk '{print $1}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'
 		echo "--- 白名单（二层 MAC） ---"
 		nft list set inet wifiauth bypass 2>/dev/null | sed 's/.*elements = {//' | tr ',' '\n' | awk '{print $1}' | grep -E '^[0-9a-f:]+$'
-		echo "--- 白名单（三层 IP） ---"
-		nft list set inet wifiauth bypass_ip 2>/dev/null | sed 's/.*elements = {//' | tr ',' '\n' | awk '{print $1}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'
 	else
 		echo "state: stopped"
 	fi
@@ -627,7 +672,9 @@ case "$0" in
 			stop)    wf_stop; rm -f "$WF_AUTH_CACHE" ;;
 			restart|reload) wf_snapshot_auth; wf_stop; wf_start ;;
 			status)  wf_status ;;
-			*) echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
+			totp)     wf_totp_ensure >/dev/null 2>&1; wf_totp_uri; echo ;;
+			totp-new) wf_totp_gen >/dev/null 2>&1 || { echo "wifiauth: 生成动态验证码密钥失败" >&2; exit 1; }; wf_totp_uri; echo ;;
+			*) echo "Usage: $0 {start|stop|restart|status|totp|totp-new}"; exit 1 ;;
 		esac
 		;;
 esac
