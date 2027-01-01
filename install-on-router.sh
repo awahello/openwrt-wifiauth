@@ -22,9 +22,15 @@ cp "$SRC/wifiauth/files/portal/custom.html.example" /usr/share/wifiauth/portal/c
 mkdir -p /usr/share/wifiauth/portal/img
 cp "$SRC/wifiauth/files/portal/img/"*.svg      /usr/share/wifiauth/portal/img/
 cp "$SRC/wifiauth/files/wifiauth.init"         /etc/init.d/wifiauth
-chmod 0755 /usr/share/wifiauth/wifiauth.sh /usr/share/wifiauth/wf_devices.sh /usr/share/wifiauth/portal/cgi-bin/portal /etc/init.d/wifiauth
-chmod 0644 /usr/share/wifiauth/portal/portal.html /usr/share/wifiauth/portal/custom.html.example /usr/share/wifiauth/portal/img/*.svg
-# 清理旧版爱快云 / 云端模板残留文件
+# 80 端口认证页入口（portal_port80=1 时主 uhttpd 的 /cgi-bin/portal → 认证页 CGI）
+mkdir -p /www/cgi-bin
+cp "$SRC/wifiauth/files/www-cgi-portal"        /www/cgi-bin/portal
+# 插件数据随路由器系统备份（sysupgrade / LuCI 生成备份）
+mkdir -p /lib/upgrade/keep.d
+cp "$SRC/wifiauth/files/wifiauth.keep.d"       /lib/upgrade/keep.d/wifiauth
+chmod 0755 /usr/share/wifiauth/wifiauth.sh /usr/share/wifiauth/wf_devices.sh /usr/share/wifiauth/portal/cgi-bin/portal /etc/init.d/wifiauth /www/cgi-bin/portal
+chmod 0644 /usr/share/wifiauth/portal/portal.html /usr/share/wifiauth/portal/custom.html.example /usr/share/wifiauth/portal/img/*.svg /lib/upgrade/keep.d/wifiauth
+# 清理旧版云端认证 / 云端模板残留文件
 rm -f /usr/share/wifiauth/ikcloud.sh /usr/share/wifiauth/ikrclink.lua 2>/dev/null
 rm -rf /usr/share/wifiauth/ikcloud /usr/share/wifiauth/portal/templates 2>/dev/null
 # 旧版静态 index.html / default.html 删掉：访问 / 时交给 CGI 统一 302 跳认证页

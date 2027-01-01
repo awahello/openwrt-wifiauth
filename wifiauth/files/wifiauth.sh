@@ -1,6 +1,6 @@
 #!/bin/sh
 # ============================================================================
-# wifiauth.sh —— OpenWrt 仿爱快「WiFi 认证」（captive portal）核心脚本
+# wifiauth.sh —— OpenWrt 本地 WiFi 认证（captive portal）核心脚本
 #
 #   用法: wifiauth.sh start|stop|restart|status|reload|totp|totp-new
 #         （totp 打印动态验证码 otpauth:// 链接；totp-new 重新生成密钥并打印）
@@ -12,10 +12,12 @@
 #     3. 已认证（MAC 在 auth / 三层 IP 在 auth_ip）或免认证 MAC（bypass 集合）用 `return`
 #        把包还给 fw4 原规则（不 accept，免得绕过 fw4）；其余**一律**只能看认证页、不能用网；
 #     4. stop 把 nft 表、dnsmasq/uhttpd 实例、临时文件全清 → 网络立刻恢复原样；
-#     5. 不改 /etc/config/network、/etc/config/firewall、主 dnsmasq 配置；
-#        劫持用 dnsmasq 是单独实例（<lan_ip>:<dns_port>），认证页是单独 uhttpd 实例（:portal_port）。
+#     5. 不改 /etc/config/network、/etc/config/firewall；
+#        劫持用 dnsmasq 是单独实例（<lan_ip>:<dns_port>），认证页是单独 uhttpd 实例（:portal_port）；
+#        主 dnsmasq 只在设置了认证页域名（portal_host）时加一条本地 A 记录（dhcp.@dnsmasq[0].address），
+#        让已认证设备也能解析该域名（卸载时删掉；stop 不停用这条解析，避免每次重启都 reload 主 dnsmasq）。
 #
-#   认证方式（全部本地判定，没有爱快云）：密码 / 用户认证 / 试用 / 上网码 / 动态验证码（TOTP）。
+#   认证方式（全部本地判定）：密码 / 用户认证 / 试用 / 上网码 / 动态验证码（TOTP）。
 #   动态验证码的密钥由后台生成（uci totp_secret，工具函数 wf_totp_*），验证用 openssl HMAC-SHA1。
 #
 #   依赖：nftables(fw4) 的 nft 命令、dnsmasq、uhttpd、iproute2(ip)、busybox、openssl-util（TOTP 校验）。
@@ -41,6 +43,100 @@ wf_log() {
 # 取接口的 IPv4 地址
 wf_lan_ip() {
 	ip -4 addr show dev "$1" 2>/dev/null | sed -n 's/^ *inet \([0-9.]*\)\/.*/\1/p' | head -n1
+}
+
+# ---- 认证页域名（uci portal_host，可选）----
+# 规范化域名：小写、去空白；必须是合法域名（含点、至少一个字母、每段不以 - 开头结尾）；不合法返回空
+wf_norm_host() {
+	local h
+	h="$(printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -d ' \t\r\n')"
+	[ -n "$h" ] && [ "${#h}" -le 253 ] || return 0
+	printf '%s' "$h" | grep -qE '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' || return 0
+	case "$h" in *[a-z]*) ;; *) return 0 ;; esac   # 至少一个字母（排除 IPv4）
+	printf '%s' "$h"
+}
+
+# 让主 dnsmasq 把认证页域名解析到本机（主要给已认证设备用；未认证设备的 DNS 已被本插件私有 dnsmasq 劫持，所有域名都答 lan_ip）
+#   做法：在主 dnsmasq 配置里维护一条本地 A 记录 `address=/<portal_host>/<lan_ip>`（uci dhcp.@dnsmasq[0].address），
+#   自己加的那条记在 uci wifiauth.main.portal_dns_entry → 改域名 / 清空域名时能删掉旧条目；
+#   只有真的变了才提交 dhcp 配置并 reload 主 dnsmasq（约 1 秒，不重启网络）。
+#   这样认证通过后点「退出登录」或重新打开 http://<域名>:<端口>/ 也能解析到路由器（否则会解析到公网记录）。
+wf_dns_sync() {
+	local lan_ip="$1" host want prev cur changed=0
+	host="$(wf_norm_host "$(wf_uci portal_host)")"
+	want=""
+	[ -n "$host" ] && [ -n "$lan_ip" ] && want="/$host/$lan_ip"
+	prev="$(wf_uci portal_dns_entry)"
+	cur="$(uci -q get dhcp.@dnsmasq[0].address 2>/dev/null)"
+	if [ "$prev" = "$want" ]; then
+		# 没有变化：确认条目还在（防止被手动删掉）→ 还在就直接返回，不 reload
+		if [ -z "$want" ]; then return 0; fi
+		case " $cur " in *" $want "*) return 0 ;; esac
+	fi
+	# 删旧条目
+	if [ -n "$prev" ] && [ "$prev" != "$want" ]; then
+		uci -q del_list "dhcp.@dnsmasq[0].address=$prev" && changed=1
+	fi
+	# 加新条目（已经在就不重复加）
+	if [ -n "$want" ]; then
+		case " $cur " in
+			*" $want "*) ;;
+			*) uci -q add_list "dhcp.@dnsmasq[0].address=$want" && changed=1 ;;
+		esac
+	fi
+	[ "$changed" = "1" ] && uci -q commit dhcp
+	if [ -n "$want" ]; then
+		uci -q set "wifiauth.main.portal_dns_entry=$want"
+	else
+		uci -q delete wifiauth.main.portal_dns_entry 2>/dev/null
+	fi
+	uci -q commit wifiauth 2>/dev/null
+	if [ "$changed" = "1" ]; then
+		[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq reload >/dev/null 2>&1
+		wf_log "portal host dns: [$prev] -> [$want] (main dnsmasq reloaded)"
+	fi
+	return 0
+}
+
+# 清掉本插件在主 dnsmasq 里加的那条解析记录（卸载时用）
+wf_dns_clear() {
+	local prev
+	prev="$(wf_uci portal_dns_entry)"
+	[ -n "$prev" ] || return 0
+	uci -q del_list "dhcp.@dnsmasq[0].address=$prev" && uci -q commit dhcp
+	uci -q delete wifiauth.main.portal_dns_entry 2>/dev/null
+	uci -q commit wifiauth 2>/dev/null
+	[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq reload >/dev/null 2>&1
+	wf_log "portal host dns cleared: $prev"
+	return 0
+}
+
+# ---- 隐藏端口号（uci portal_port80=1）----
+# 在 LuCI（主 uhttpd，80 端口）的 cgi-bin 下放一个转发脚本 /www/cgi-bin/portal → 认证页 CGI。
+#   用途：已认证设备访问 http://<域名或IP>/cgi-bin/portal（不带端口）时由主 uhttpd 执行（nft 对已认证设备不再重定向 80）；
+#   未认证设备的 80 端口仍被 nft redirect 到 :portal_port，走认证页 uhttpd，不经过这个文件。
+#   安装包已带这个文件；这里兜底一次（sysupgrade 重置 /www 或被误删时自动补回）；不是本插件的同名文件不覆盖。
+wf_port80_sync() {
+	[ "$(wf_uci portal_port80)" = "1" ] || return 0
+	local f="/www/cgi-bin/portal"
+	[ -d /www ] || return 0
+	if [ -f "$f" ] && grep -q 'wifiauth' "$f" 2>/dev/null; then
+		[ -x "$f" ] || chmod 0755 "$f" 2>/dev/null
+		return 0
+	fi
+	if [ -e "$f" ]; then
+		wf_log "WARN: $f exists and is not wifiauth wrapper, skip"
+		return 0
+	fi
+	mkdir -p /www/cgi-bin 2>/dev/null
+	cat > "$f" <<'EOF'
+#!/bin/sh
+# wifiauth: 80 端口认证页入口（主 uhttpd 的 /cgi-bin/portal 转发到认证页 CGI；由安装包安装，wf_port80_sync 可兜底重建）
+exec /usr/share/wifiauth/portal/cgi-bin/portal "$@"
+EOF
+	chmod 0755 "$f" 2>/dev/null
+	wf_log "portal port80 wrapper ensured: $f"
+	return 0
 }
 
 # 取「附加 LAN 侧三层接口」列表（WireGuard / Tailscale 这类没有 MAC 的隧道接口，一行一个）
@@ -597,6 +693,12 @@ wf_start() {
 		echo "wifiauth: 接口 $iface 没有 IPv4 地址"
 		return 1
 	fi
+
+	# 0) 认证页域名解析：portal_host 填了 → 主 dnsmasq 加本地 A 记录（已认证设备也能解析）；没填/清空 → 删掉旧记录
+	wf_dns_sync "$lan_ip"
+
+	# 0.5) 隐藏端口号：确保主 uhttpd 80 端口的 /cgi-bin/portal 转发脚本存在（portal_port80=1 时）
+	wf_port80_sync
 
 	# 1) nft 表（自己的表，不动 fw4）
 	wf_gen_nft "$iface" "$dns_port" "$portal_port" "$tmo" "$extra" "$lan_ip"

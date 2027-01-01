@@ -6,8 +6,8 @@
 #   未认证客户端访问任何非认证页的 HTTP 地址都会 302 跳到认证页（见下方「未认证跳转」块）。
 #   用户认证（userpass）单独有效期：uci userpass_timeout，默认 86400 秒（24 小时）。
 #
-#   全部本地认证（没有爱快云）：
-#     · 默认页：/usr/share/wifiauth/portal/portal.html（仿爱快认证模板样式，
+#   全部本地认证（纯本地，不需要任何云端 / 外部服务器）：
+#     · 默认页：/usr/share/wifiauth/portal/portal.html（
 #       轮播图 + 头像/名称/联系方式 + 简介 + 「选择联网方式」+ 彩色按钮）
 #     · 认证方式（auth_methods 列表，可多选，页面按顺序出按钮）：
 #         password = 密码认证（固定密码）
@@ -39,21 +39,55 @@ redir="$(wf_uci redirect_url)"; [ -n "$redir" ] || redir="https://www.baidu.com"
 title="$(wf_uci page_title)"; [ -n "$title" ] || title="WiFi 认证"
 intro="$(wf_uci page_intro)"
 contact="$(wf_uci page_contact)"
-logo="$(wf_uci logo)"
-avatar="$(wf_uci avatar)"
-bgimg="$(wf_uci bg_image)"
-carousel="$(wf_uci carousel)"
+# 头像 / LOGO / 背景图 / 轮播图已取消自定义：一律使用内置带版权与官网（© 2026 AWA · www.akkdiy.cn）的图片（见下方「外观」块）
 
-# 认证页的绝对地址（http://<lan_ip>:<portal_port>）：
+# 认证页的绝对地址（http://<portal_host 或 lan_ip>:<portal_port>）：
 #   「退出登录」必须用绝对地址 —— 认证通过后 DNS 劫持和 80 端口劫持都失效了，
 #   页面里写相对路径 /cgi-bin/portal?action=logout 会被浏览器解析成原网站（如 http://example.com/cgi-bin/...），
 #   请求直接打到真实网站，退不了认证。用绝对地址直连本插件 uhttpd（认证后已放行，能到）。
+#   portal_host（uci，可选，如 wifiauth.akkdiy.cn）：填了就用域名代替 IP 显示（未认证跳转 / 退出登录 / 跳转兜底页都用它）；
+#   未认证设备的 DNS 被本插件私有 dnsmasq 劫持 → 域名解析到 lan_ip；已认证设备靠 wifiauth.sh 在主 dnsmasq 加的本地 A 记录解析。
 portal_port="$(wf_uci portal_port)"; [ -n "$portal_port" ] || portal_port=18080
 case "$portal_port" in *[!0-9]*) portal_port=18080 ;; esac
 lan_iface_cfg="$(wf_uci lan_iface)"; [ -n "$lan_iface_cfg" ] || lan_iface_cfg=br-lan
 lan_ip="$(wf_lan_ip "$lan_iface_cfg")"
+# 认证页域名：只接受合法域名（小写、带点、至少一个字母；不合法当没填）
+portal_host="$(wf_uci portal_host | tr 'A-Z' 'a-z' | tr -d ' \t\r\n')"
+if [ -n "$portal_host" ]; then
+	if [ "${#portal_host}" -gt 253 ] || ! printf '%s' "$portal_host" | grep -qE '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'; then
+		portal_host=""
+	fi
+	case "$portal_host" in *[a-z]*) ;; *) portal_host="" ;; esac
+fi
+# portal_port80（uci，1 = 隐藏端口号和路径）：
+#   认证页对外地址用 80 端口 + 根路径 → http://<域名或IP>/（地址栏既不显示 :18080，也不显示 /cgi-bin/portal）
+#   未认证设备：nft 把 80 端口 redirect 到 :portal_port（浏览器 URL 不变），认证页 uhttpd 的 -E /cgi-bin/portal 把 / 交给本 CGI；
+#   已认证设备：主 uhttpd 的 /www/cgi-bin/portal 转发脚本转给本 CGI（退出登录 / 认证页预览用）；
+#   页面里表单 action 用 /，站内图片 /img/... 改成绝对地址 http://<host>:<portal_port>/img/...（直接走认证页 uhttpd，地址栏不显示端口）。
+#   0（默认）：地址是 http://<host>:<portal_port>/cgi-bin/portal。
+portal_port80="$(wf_uci portal_port80)"
+pub_host=""
+asset_base=""
 portal_base=""
-case "$lan_ip" in *[!0-9.]*|'') portal_base="" ;; *) portal_base="http://$lan_ip:$portal_port" ;; esac
+portal_path="/cgi-bin/portal"   # 认证页路径；portal_port80=1 时改成根路径 /
+case "$lan_ip" in
+	*[!0-9.]*|'')
+		portal_base="" ;;
+	*)
+		pub_host="$lan_ip"
+		[ -n "$portal_host" ] && pub_host="$portal_host"
+		asset_base="http://$pub_host:$portal_port"
+		if [ "$portal_port80" = "1" ]; then
+			portal_base="http://$pub_host"          # 80 端口 + 根路径：地址栏只显示 http://域名/
+			portal_path="/"
+		else
+			portal_base="http://$pub_host:$portal_port"
+		fi ;;
+esac
+# 认证页完整地址（跳转 Location / 退出后回跳用）和表单提交地址
+portal_url=""
+[ -n "$portal_base" ] && portal_url="${portal_base}${portal_path}"
+form_action="$portal_path"
 
 msg=""
 msgcls=""
@@ -73,6 +107,15 @@ safe_url() {
 		http://*|https://*|/*)
 			printf '%s' "$1" | awk '{gsub(/[ \t\r\n"<>()\\]/, ""); gsub("\047", ""); printf "%s", $0}' ;;
 		*) printf '' ;;
+	esac
+}
+# 站内图片地址（/img/...）：portal_port80=1 时补成认证页 uhttpd 的绝对地址（http://host:portal_port/img/...），
+# 否则保持相对路径 /img/...（页面本身就在 :portal_port 上）
+wf_asset() {
+	case "$1" in
+		/img/*)
+			if [ "$portal_port80" = "1" ] && [ -n "$asset_base" ]; then printf '%s%s' "$asset_base" "$1"; else printf '%s' "$1"; fi ;;
+		*) printf '%s' "$1" ;;
 	esac
 }
 urldecode() {
@@ -107,6 +150,12 @@ case "$QUERY_STRING" in
 	*action=logout*)
 		# 退出登录 / 取消认证：立刻从 nft 集合删掉（并清掉 authdb 记录）→ 必须重新认证才能上网
 		if [ -n "$mac" ]; then wf_del_auth "$mac"; wf_auth_forget "$mac"; else wf_del_auth_ip "$ip"; wf_auth_forget "ip:$ip"; fi
+		# 隐藏路径模式（portal_port80=1）：退出后 302 回干净的根地址 http://<host>/（不再停在 /cgi-bin/portal?action=logout）
+		if [ "$portal_path" = "/" ] && [ -n "$portal_url" ]; then
+			printf 'Status: 302 Found\r\nLocation: %s\r\nCache-Control: no-store, no-cache\r\nPragma: no-cache\r\nContent-Type: text/html; charset=utf-8\r\n\r\n' "$portal_url"
+			printf '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=%s"><title>WiFi 认证</title></head><body><p><a href="%s">返回认证页</a></p></body></html>' "$portal_url" "$portal_url"
+			exit 0
+		fi
 		msg="已退出认证，下次上网需要重新认证"
 		msgcls="info"
 		;;
@@ -247,25 +296,43 @@ if [ "$inherited" = "1" ]; then
 fi
 
 # 未认证客户端访问任何非认证页的 HTTP 地址（浏览器打开网站 / 路由器 LuCI / 系统联网探测）
-# 一律 302 跳转到认证页（http://<lan_ip>:<portal_port>/cgi-bin/portal），地址栏也变成认证页地址。
-# 说明：POST 表单（提交认证）、/cgi-bin/portal 本身不跳转，避免死循环；已认证设备不受影响；HTTPS 仍由 nft RST 拦截。
+# 一律 302 跳转到认证页（portal_url：http://<域名或IP>/ 或 http://<域名或IP>:<portal_port>/cgi-bin/portal），地址栏也变成认证页地址。
+# 说明：POST 表单（提交认证）、认证页本身不跳转，避免死循环；已认证设备不受影响；HTTPS 仍由 nft RST 拦截。
+#   /cgi-bin/portal 永远算认证页（兼容旧链接 / 主 uhttpd 转发脚本）。
+#   隐藏路径模式下认证页路径是 /，但浏览器打开任意网站首页（如 http://example.com/）经 nft 重定向后路径也是 / →
+#   必须再核对 Host 是不是认证页域名 / 路由器 IP，不是的话照样 302 到认证页（否则 example.com/ 会停在原网址显示认证页）。
 req_path="${uri%%\?*}"
 [ -n "$req_path" ] || req_path="/cgi-bin/portal"
-if [ "$authed" != "1" ] && [ -n "$portal_base" ] && [ "$REQUEST_METHOD" != "POST" ] && [ "$req_path" != "/cgi-bin/portal" ]; then
+req_host="$(printf '%s' "${HTTP_HOST:-}" | tr 'A-Z' 'a-z' | tr -d ' \t\r\n')"
+req_host="${req_host%%:*}"
+is_portal_req=0
+if [ "$req_path" = "/cgi-bin/portal" ]; then
+	is_portal_req=1
+elif [ "$req_path" = "$portal_path" ]; then
+	if [ "$portal_path" != "/" ]; then
+		is_portal_req=1
+	else
+		# 隐藏路径模式：Host 必须是认证页域名（没填 portal_host 时是 lan_ip），或者是本机回环；空 Host（HTTP/1.0）也放行避免死循环
+		case "$req_host" in
+			""|"$pub_host"|127.0.0.1|localhost) is_portal_req=1 ;;
+		esac
+	fi
+fi
+if [ "$authed" != "1" ] && [ -n "$portal_url" ] && [ "$is_portal_req" != "1" ]; then
 	case "$QUERY_STRING" in
 		*action=logout*) ;;
 		*)
 			printf 'Status: 302 Found\r\n'
-			printf 'Location: %s/cgi-bin/portal\r\n' "$portal_base"
+			printf 'Location: %s\r\n' "$portal_url"
 			printf 'Cache-Control: no-store, no-cache\r\n'
 			printf 'Pragma: no-cache\r\n'
 			printf 'Content-Type: text/html; charset=utf-8\r\n\r\n'
 			printf '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
 			printf '<meta name="viewport" content="width=device-width,initial-scale=1">'
-			printf '<meta http-equiv="refresh" content="0;url=%s/cgi-bin/portal">' "$portal_base"
+			printf '<meta http-equiv="refresh" content="0;url=%s">' "$portal_url"
 			printf '<title>WiFi 认证</title></head><body style="font-family:sans-serif;padding:24px;text-align:center">'
 			printf '<p>请先完成 WiFi 认证才能上网</p>'
-			printf '<p><a href="%s/cgi-bin/portal">点击进入认证页面</a></p></body></html>' "$portal_base"
+			printf '<p><a href="%s">点击进入认证页面</a></p></body></html>' "$portal_url"
 			exit 0
 			;;
 	esac
@@ -290,41 +357,14 @@ if [ "$authed" = "1" ]; then
 	authed_html="<div class=\"authed\"><div class=\"ok\">✅ 已认证，可以上网了（${remtxt}）</div><a class=\"go\" href=\"${redir_s}\">继续上网 →</a><div><a class=\"logout\" href=\"${logout_href}\">退出登录</a></div></div>"
 fi
 
-# ---- 外观：头像 / 背景 / LOGO / 轮播图 ----
-av="$(safe_url "$avatar")"
-if [ -z "$av" ] || { [ "${av#/img/}" != "$av" ] && [ ! -f "$PORTAL_DIR$av" ]; }; then
-	av="/img/default-avatar.svg"
-fi
-bgv="$(safe_url "$bgimg")"
-if [ -z "$bgv" ] || { [ "${bgv#/img/}" != "$bgv" ] && [ ! -f "$PORTAL_DIR$bgv" ]; }; then
-	bgv="/img/default-bg.svg"
-fi
+# ---- 外观：固定使用内置带版权与官网的水印图片（已取消自定义头像 / LOGO / 轮播图 / 背景图）----
+#   旧配置里残留的 avatar / logo / bg_image / carousel 一律忽略；LOGO 不再显示
+av="$(wf_asset /img/default-avatar.svg)"
+bgv="$(wf_asset /img/default-bg.svg)"
 logo_html=""
-if [ -n "$logo" ]; then
-	sl="$(safe_url "$logo")"
-	[ -n "$sl" ] && logo_html="<img class=\"logo\" src=\"$sl\" alt=\"\">"
-fi
-
 carousel_html=""
-clist=""
-for u in $carousel; do
-	su="$(safe_url "$u")"
-	[ -n "$su" ] && clist="$clist $su"
-done
-if [ -z "$clist" ] && [ -f "$IMG_DIR/default-carousel.svg" ]; then
-	clist=" /img/default-carousel.svg"
-fi
-if [ -n "$clist" ]; then
-	set -- $clist
-	carousel_html='<div class="carousel"><div class="slides">'
-	for u in "$@"; do carousel_html="$carousel_html<img src=\"$u\" alt=\"\">"; done
-	carousel_html="$carousel_html</div>"
-	if [ "$#" -gt 1 ]; then
-		carousel_html="$carousel_html<button type=\"button\" class=\"arrow prev\" aria-label=\"上一张\">&#8249;</button><button type=\"button\" class=\"arrow next\" aria-label=\"下一张\">&#8250;</button>"
-	fi
-	carousel_html="$carousel_html<div class=\"dots\">"
-	for u in "$@"; do carousel_html="$carousel_html<i></i>"; done
-	carousel_html="$carousel_html</div></div>"
+if [ -f "$IMG_DIR/default-carousel.svg" ]; then
+	carousel_html='<div class="carousel"><div class="slides"><img src="'"$(wf_asset /img/default-carousel.svg)"'" alt=""></div><div class="dots"><i></i></div></div>'
 fi
 
 # ---- 认证方式（auth_methods 多选列表） ----
@@ -335,7 +375,7 @@ if [ "$enabled_methods" = "none" ]; then
 	# LuCI 里把认证方式全取消 → 存的是 none（uci 空值会被当成删字段）→ 真的一个都不启用
 	enabled_methods=""
 elif [ -z "$enabled_methods" ]; then
-	# 老配置没有 auth_methods 字段 → 默认密码认证（旧 auth_mode / 爱快云已取消）
+	# 老配置没有 auth_methods 字段 → 默认密码认证（旧 auth_mode / 云端字段已取消）
 	enabled_methods="password"
 else
 	# 只保留现存的认证方式（过滤老配置里 click / countdown / phone 等已删除方式）
@@ -368,26 +408,26 @@ if [ "$authed" != "1" ]; then
 	# 密码认证
 	if has_method password; then
 		methods_html="$methods_html<button type=\"button\" class=\"mbtn m-pw\" data-form=\"mf-pw\"><span class=\"mic\">$ic_pw</span><span class=\"mtxt\"><b>密码认证</b><small>Password authentication</small></span></button>"
-		methods_html="$methods_html<form class=\"mform\" id=\"mf-pw\" method=\"post\" action=\"/cgi-bin/portal\" hidden><input type=\"hidden\" name=\"method\" value=\"password\"><input type=\"password\" name=\"pass\" placeholder=\"请输入 WiFi 认证密码\" autocomplete=\"off\" required><button class=\"msubmit\" type=\"submit\">认证上网</button></form>"
+		methods_html="$methods_html<form class=\"mform\" id=\"mf-pw\" method=\"post\" action=\"$form_action\" hidden><input type=\"hidden\" name=\"method\" value=\"password\"><input type=\"password\" name=\"pass\" placeholder=\"请输入 WiFi 认证密码\" autocomplete=\"off\" required><button class=\"msubmit\" type=\"submit\">认证上网</button></form>"
 	fi
 	# 用户认证（账号 + 密码）
 	if has_method userpass; then
 		methods_html="$methods_html<button type=\"button\" class=\"mbtn m-userpass\" data-form=\"mf-userpass\"><span class=\"mic\">$ic_user</span><span class=\"mtxt\"><b>用户认证</b><small>User authentication</small></span></button>"
-		methods_html="$methods_html<form class=\"mform\" id=\"mf-userpass\" method=\"post\" action=\"/cgi-bin/portal\" hidden><input type=\"hidden\" name=\"method\" value=\"userpass\"><input type=\"text\" name=\"username\" placeholder=\"请输入账号\" autocomplete=\"off\" autocapitalize=\"off\" required><input type=\"password\" name=\"pass\" placeholder=\"请输入密码\" autocomplete=\"off\" required><button class=\"msubmit\" type=\"submit\">认证上网</button></form>"
+		methods_html="$methods_html<form class=\"mform\" id=\"mf-userpass\" method=\"post\" action=\"$form_action\" hidden><input type=\"hidden\" name=\"method\" value=\"userpass\"><input type=\"text\" name=\"username\" placeholder=\"请输入账号\" autocomplete=\"off\" autocapitalize=\"off\" required><input type=\"password\" name=\"pass\" placeholder=\"请输入密码\" autocomplete=\"off\" required><button class=\"msubmit\" type=\"submit\">认证上网</button></form>"
 	fi
 	# 动态验证码认证（TOTP：验证器 App 里的 6 位动态码）
 	if has_method totp; then
 		methods_html="$methods_html<button type=\"button\" class=\"mbtn m-totp\" data-form=\"mf-totp\"><span class=\"mic\">$ic_totp</span><span class=\"mtxt\"><b>动态验证码</b><small>Authenticator code</small></span></button>"
-		methods_html="$methods_html<form class=\"mform\" id=\"mf-totp\" method=\"post\" action=\"/cgi-bin/portal\" hidden><input type=\"hidden\" name=\"method\" value=\"totp\"><input type=\"text\" name=\"pass\" placeholder=\"请输入 6 位动态验证码\" inputmode=\"numeric\" pattern=\"[0-9]*\" maxlength=\"6\" autocomplete=\"one-time-code\" required><button class=\"msubmit\" type=\"submit\">认证上网</button></form>"
+		methods_html="$methods_html<form class=\"mform\" id=\"mf-totp\" method=\"post\" action=\"$form_action\" hidden><input type=\"hidden\" name=\"method\" value=\"totp\"><input type=\"text\" name=\"pass\" placeholder=\"请输入 6 位动态验证码\" inputmode=\"numeric\" pattern=\"[0-9]*\" maxlength=\"6\" autocomplete=\"one-time-code\" required><button class=\"msubmit\" type=\"submit\">认证上网</button></form>"
 	fi
 	# 试用认证
 	if has_method trial; then
-		methods_html="$methods_html<form class=\"mdirect\" method=\"post\" action=\"/cgi-bin/portal\"><input type=\"hidden\" name=\"method\" value=\"trial\"><button class=\"mbtn m-trial\" type=\"submit\"><span class=\"mic\">$ic_gift</span><span class=\"mtxt\"><b>试用认证</b><small>Trial authentication</small></span></button></form>"
+		methods_html="$methods_html<form class=\"mdirect\" method=\"post\" action=\"$form_action\"><input type=\"hidden\" name=\"method\" value=\"trial\"><button class=\"mbtn m-trial\" type=\"submit\"><span class=\"mic\">$ic_gift</span><span class=\"mtxt\"><b>试用认证</b><small>Trial authentication</small></span></button></form>"
 	fi
 	# 上网码认证（一次性卡密）
 	if has_method voucher; then
 		methods_html="$methods_html<button type=\"button\" class=\"mbtn m-voucher\" data-form=\"mf-voucher\"><span class=\"mic\">$ic_ticket</span><span class=\"mtxt\"><b>上网码认证</b><small>Voucher authentication</small></span></button>"
-		methods_html="$methods_html<form class=\"mform\" id=\"mf-voucher\" method=\"post\" action=\"/cgi-bin/portal\" hidden><input type=\"hidden\" name=\"method\" value=\"voucher\"><input type=\"text\" name=\"pass\" placeholder=\"请输入上网码 / 卡密\" autocomplete=\"off\" autocapitalize=\"characters\" required><button class=\"msubmit\" type=\"submit\">认证上网</button></form>"
+		methods_html="$methods_html<form class=\"mform\" id=\"mf-voucher\" method=\"post\" action=\"$form_action\" hidden><input type=\"hidden\" name=\"method\" value=\"voucher\"><input type=\"text\" name=\"pass\" placeholder=\"请输入上网码 / 卡密\" autocomplete=\"off\" autocapitalize=\"characters\" required><button class=\"msubmit\" type=\"submit\">认证上网</button></form>"
 	fi
 	[ -n "$methods_html" ] || methods_html="<div class=\"msg info\">管理员还没启用任何认证方式</div>"
 fi
@@ -397,11 +437,11 @@ form_html=""
 if [ "$authed" != "1" ]; then
 	case "$mode" in
 		voucher)
-			form_html='<form method="post" action="/cgi-bin/portal"><input type="hidden" name="method" value="voucher"><input type="text" name="pass" placeholder="请输入卡密（一次性）" autocomplete="off" autocapitalize="characters" required><button type="submit">认证上网</button></form>' ;;
+			form_html='<form method="post" action="'"$form_action"'"><input type="hidden" name="method" value="voucher"><input type="text" name="pass" placeholder="请输入卡密（一次性）" autocomplete="off" autocapitalize="characters" required><button type="submit">认证上网</button></form>' ;;
 		totp)
-			form_html='<form method="post" action="/cgi-bin/portal"><input type="hidden" name="method" value="totp"><input type="text" name="pass" placeholder="请输入 6 位动态验证码" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" required><button type="submit">认证上网</button></form>' ;;
+			form_html='<form method="post" action="'"$form_action"'"><input type="hidden" name="method" value="totp"><input type="text" name="pass" placeholder="请输入 6 位动态验证码" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" required><button type="submit">认证上网</button></form>' ;;
 		*)
-			form_html='<form method="post" action="/cgi-bin/portal"><input type="hidden" name="method" value="password"><input type="password" name="pass" placeholder="请输入 WiFi 认证密码" autocomplete="off" required><button type="submit">认证上网</button></form>' ;;
+			form_html='<form method="post" action="'"$form_action"'"><input type="hidden" name="method" value="password"><input type="password" name="pass" placeholder="请输入 WiFi 认证密码" autocomplete="off" required><button type="submit">认证上网</button></form>' ;;
 	esac
 fi
 
@@ -466,7 +506,7 @@ if [ -s "$PORTAL_DIR/custom.html" ]; then
 	exit 0
 fi
 
-# ---- 默认页（仿爱快认证模板样式） ----
+# ---- 默认页 ----
 # 注意文件名不能叫 index.html / default.html：uhttpd 会把目录请求 / 直接静态返回它们，
 # 那样访问 / 就不会走这里的 302 跳转；portal.html 不在 uhttpd 的索引文件名单里 → / 会落到 CGI。
 if [ -f "$PORTAL_DIR/portal.html" ]; then

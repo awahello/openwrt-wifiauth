@@ -17,15 +17,15 @@
     {{REDIRECT}}  认证后跳转网址（uci wifiauth.main.redirect_url）
     {{MODE}}      第一个启用的认证方式：password / userpass / totp / voucher / trial
     {{STATE}}     guest（未认证）或 authed（已认证）
-    {{LOGO}}      LOGO 图片（<img class="logo">；没设就空）
-    {{CAROUSEL}}  轮播图（<div class="carousel">…；没设就空）
+    {{LOGO}}      LOGO 图片（已取消自定义 LOGO，固定为空）
+    {{CAROUSEL}}  轮播图（固定为内置带版权与官网水印的 default-carousel.svg）
     {{INTRO}}     简介（<p class="intro">；没设就空）
     {{CONTACT}}   联系方式（<p class="contact">；没设就空）
-    {{AVATAR}}    头像地址（没设 = /img/default-avatar.svg）
-    {{BG}}        页面背景图地址（没设 = /img/default-bg.svg；放 CSS url("{{BG}}") 里用）
-    {{METHODS}}   认证方式按钮 + 表单 HTML（按 uci auth_methods 生成；仿爱快彩色按钮）
+    {{AVATAR}}    头像地址（固定为内置带版权与官网水印的 /img/default-avatar.svg）
+    {{BG}}        页面背景图地址（固定为内置带版权与官网水印的 /img/default-bg.svg；放 CSS url("{{BG}}") 里用）
+    {{METHODS}}   认证方式按钮 + 表单 HTML（按 uci auth_methods 生成；彩色圆角按钮）
 
-  提示：想用「仿爱快认证模板」那一套默认样式，直接改 /usr/share/wifiauth/portal/portal.html 即可，
+  提示：想用内置的默认样式，直接改 /usr/share/wifiauth/portal/portal.html 即可，
         不需要 custom.html。
 
   硬性要求（不然认证不工作）：

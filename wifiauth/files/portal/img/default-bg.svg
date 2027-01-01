@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 750 1334" width="750" height="1334" preserveAspectRatio="xMidYMid slice">
-  <!-- wifiauth 内置默认背景图（页面背景，可被 LuCI 上传的背景图覆盖） -->
+  <!-- wifiauth 内置默认背景图（带作者版权与官网水印；已取消自定义上传，固定使用本图） -->
   <defs>
     <linearGradient id="bg1" x1="0" y1="0" x2="0.35" y2="1">
       <stop offset="0" stop-color="#e8f0ff"/>
@@ -20,4 +20,6 @@
   <circle cx="60" cy="1080" r="340" fill="url(#bg3)"/>
   <circle cx="700" cy="900" r="220" fill="url(#bg2)" opacity=".7"/>
   <path d="M0 1180c140-70 300-70 420 0s240 80 330 20v134H0z" fill="#ffffff" opacity=".45"/>
+  <!-- 版权与官网水印（© 2026 AWA · www.akkdiy.cn） -->
+  <text x="375" y="1296" text-anchor="middle" font-family="PingFang SC,Microsoft YaHei,Helvetica,Arial,sans-serif" font-size="24" font-weight="600" fill="#5b7a99" opacity=".8">© 2026 AWA · www.akkdiy.cn</text>
 </svg>

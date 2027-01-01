@@ -5,6 +5,8 @@ PKG_VERSION:=1.0.0
 PKG_RELEASE:=1
 
 PKG_LICENSE:=PolyForm-Noncommercial-1.0.0
+PKG_MAINTAINER:=AWA <https://www.akkdiy.cn>
+PKG_URL:=https://github.com/awahello/openwrt-wifiauth
 
 include $(INCLUDE_DIR)/package.mk
 

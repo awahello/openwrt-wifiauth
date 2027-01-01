@@ -57,6 +57,10 @@ put wifiauth/files/portal/cgi-bin/portal          "$D/usr/share/wifiauth/portal/
 put wifiauth/files/portal/img/default-avatar.svg   "$D/usr/share/wifiauth/portal/img/default-avatar.svg"   0644
 put wifiauth/files/portal/img/default-bg.svg       "$D/usr/share/wifiauth/portal/img/default-bg.svg"       0644
 put wifiauth/files/portal/img/default-carousel.svg "$D/usr/share/wifiauth/portal/img/default-carousel.svg" 0644
+# 80 端口认证页入口（portal_port80=1 时主 uhttpd 的 /cgi-bin/portal → 认证页 CGI）
+put wifiauth/files/www-cgi-portal                 "$D/www/cgi-bin/portal"                             0755
+# 插件数据随路由器系统备份（sysupgrade）：配置 + 上传的认证页图片 + 自定义模板
+put wifiauth/files/wifiauth.keep.d                 "$D/lib/upgrade/keep.d/wifiauth"                    0644
 
 C="$W/control"
 mkdir -p "$C"
@@ -66,6 +70,8 @@ Version: 1.0.0-1
 Depends: nftables, uhttpd, dnsmasq, openssl-util
 Source: openwrt-wifiauth
 SourceName: wifiauth
+Maintainer: AWA <https://www.akkdiy.cn>
+URL: https://github.com/awahello/openwrt-wifiauth
 License: PolyForm-Noncommercial-1.0.0
 Section: net
 Architecture: all
@@ -77,7 +83,7 @@ printf '/etc/config/wifiauth\n' > "$C/conffiles"
 cat > "$C/postinst" <<'EOF'
 #!/bin/sh
 [ -n "$IPKG_INSTROOT" ] && exit 0
-# 清理旧版爱快云 / 云端模板残留文件（升级安装时旧文件不会自动删）
+# 清理旧版云端认证 / 云端模板残留文件（升级安装时旧文件不会自动删）
 rm -f /usr/share/wifiauth/ikcloud.sh /usr/share/wifiauth/ikrclink.lua 2>/dev/null
 rm -rf /usr/share/wifiauth/ikcloud /usr/share/wifiauth/portal/templates 2>/dev/null
 # 旧版静态 index.html / default.html（uhttpd 会把 / 直接静态返回它们，不经过 CGI 302）→ 删掉
@@ -90,7 +96,11 @@ exit 0
 EOF
 cat > "$C/prerm" <<'EOF'
 #!/bin/sh
-[ -n "$IPKG_INSTROOT" ] || /etc/init.d/wifiauth stop 2>/dev/null
+if [ -z "$IPKG_INSTROOT" ]; then
+	/etc/init.d/wifiauth stop 2>/dev/null
+	# 卸载前清掉本插件在主 dnsmasq 里加的认证页域名解析（只删自己加的那条，然后 reload）
+	[ -f /usr/share/wifiauth/wifiauth.sh ] && ( . /usr/share/wifiauth/wifiauth.sh; wf_dns_clear ) >/dev/null 2>&1
+fi
 exit 0
 EOF
 chmod 0755 "$C/postinst" "$C/prerm"
@@ -116,6 +126,8 @@ Version: 1.0.0-1
 Depends: wifiauth, luci-compat
 Source: openwrt-wifiauth
 SourceName: luci-app-wifiauth
+Maintainer: AWA <https://www.akkdiy.cn>
+URL: https://github.com/awahello/openwrt-wifiauth
 License: PolyForm-Noncommercial-1.0.0
 Section: luci
 Architecture: all

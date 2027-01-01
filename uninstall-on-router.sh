@@ -5,10 +5,14 @@ set -e
 
 [ -x /etc/init.d/wifiauth ] && /etc/init.d/wifiauth stop || true
 [ -x /etc/init.d/wifiauth ] && /etc/init.d/wifiauth disable || true
+# 清掉插件在主 dnsmasq 里加的认证页域名解析（只删自己加的那条）
+[ -f /usr/share/wifiauth/wifiauth.sh ] && ( . /usr/share/wifiauth/wifiauth.sh; wf_dns_clear ) >/dev/null 2>&1 || true
 
+rm -f /www/cgi-bin/portal
 rm -f /etc/init.d/wifiauth
 rm -f /etc/config/wifiauth
 rm -rf /usr/share/wifiauth
+rm -f /lib/upgrade/keep.d/wifiauth
 rm -f /usr/lib/lua/luci/controller/wifiauth.lua
 rm -f /usr/lib/lua/luci/model/cbi/wifiauth.lua
 rm -rf /usr/lib/lua/luci/view/wifiauth

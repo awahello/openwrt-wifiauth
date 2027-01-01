@@ -1,10 +1,9 @@
 -- luci-app-wifiauth: 配置页（CBI，需要 luci-compat）
 --
--- WiFi 认证设置页（纯本地认证，已取消爱快云）：
+-- WiFi 认证设置页（纯本地认证）：
 --   认证页外观 / 认证方式（密码·用户·试用·上网码·动态验证码 TOTP）/ 已认证设备 / 免认证 MAC（只认 MAC）
 -- 设备免认证多选：view/wifiauth/picker.htm（点开弹窗勾选 → 保存后由 commit_handler 写进 bypass_mac）
--- 认证页图片（头像 / LOGO / 背景图 / 轮播图）：FileUpload 上传到 /etc/luci-uploads（LuCI 自带 cgi-upload），
---   保存时由 commit_handler 校验（文件头 + ≤2MB）后拷进 /usr/share/wifiauth/portal/img/，uci 里存 /img/xxx 路径。
+-- 认证页图片（头像 / LOGO / 轮播图 / 背景图）：已取消自定义上传，固定使用内置带版权与官网的水印图片（见「认证页图片（固定内置）」）。
 -- 动态验证码（TOTP）：密钥存 uci totp_secret（后台自动生成），本页展示 otpauth:// 链接和密钥、可重新生成。
 
 local m, s, o
@@ -129,27 +128,48 @@ local function lan_ip()
 	return (out or ""):gsub("%s+", "")
 end
 
--- 认证页的访问地址（预览链接 / 预览缩略图用；认证页 uhttpd 监听 0.0.0.0:<portal_port>）
-local function portal_base()
-	local ip = lan_ip()
-	if ip == "" then ip = "192.168.1.1" end
-	local port = uci_get("portal_port")
-	if port == "" then port = "18080" end
-	return "http://" .. ip .. ":" .. port
+-- 规范化认证页域名（portal_host）：小写、去空白；必须是合法域名（带点、至少一个字母、每段不以 - 开头结尾）；不合法返回空
+local function clean_host(s)
+	s = tostring(s or ""):lower():gsub("%s", "")
+	if #s == 0 or #s > 253 then return "" end
+	if s:find("..", 1, true) or not s:find("%.") or not s:find("[a-z]") then return "" end
+	if not s:match("^[a-z0-9%.%-]+$") then return "" end
+	for lbl in s:gmatch("[^%.]+") do
+		if lbl:sub(1, 1) == "-" or lbl:sub(-1) == "-" then return "" end
+	end
+	return s
 end
 
--- 当前图片预览（uci 里存的是 /img/xxx 或 http(s)://...；空 = 用内置默认）
-local function img_preview(opt, defimg, style)
-	local v = uci_get(opt)
-	local custom = (v ~= "")
-	local src = custom and v or defimg
-	if src == "" then return '<span class="wf-dim">未设置（可上传图片或填 URL）</span>' end
-	local url = src
-	if src:sub(1, 1) == "/" then url = portal_base() .. src end
-	local tag = '<img src="' .. attr(url) .. '" style="' .. style
-		.. ';object-fit:cover;vertical-align:middle;border:1px solid #e5e7eb;background:#f1f5f9"'
-		.. ' onerror="this.style.display=\'none\'">'
-	return tag .. ' <span class="wf-dim">' .. (custom and ('当前：' .. attr(v)) or '当前：内置默认') .. '</span>'
+-- 是否隐藏端口号（uci portal_port80=1）：认证页对外地址改用 80 端口（http://<域名或IP>/cgi-bin/portal，不带 :18080）
+local function port80_on()
+	return uci_get("portal_port80") == "1"
+end
+
+-- 认证页对外地址（预览链接 / 认证页里的绝对地址）：配了 portal_host 用域名，否则 LAN IP；
+-- portal_port80=1 时不带端口（走 80），否则带 :portal_port
+local function portal_base()
+	local host = clean_host(uci_get("portal_host"))
+	if host == "" then
+		host = lan_ip()
+		if host == "" then host = "192.168.1.1" end
+	end
+	if port80_on() then return "http://" .. host end
+	local port = uci_get("portal_port")
+	if port == "" then port = "18080" end
+	return "http://" .. host .. ":" .. port
+end
+
+-- 认证页静态资源（/img/...）的地址：始终带认证页 uhttpd 的端口
+-- （portal_port80=1 时页面在 80 端口，图片仍从 :portal_port 取，所以地址栏始终不显示端口）
+local function portal_asset_base()
+	local port = uci_get("portal_port")
+	if port == "" then port = "18080" end
+	local host = clean_host(uci_get("portal_host"))
+	if host == "" then
+		host = lan_ip()
+		if host == "" then host = "192.168.1.1" end
+	end
+	return "http://" .. host .. ":" .. port
 end
 
 -- ============================================================================
@@ -377,6 +397,22 @@ o.default = "18080"
 o.datatype = "port"
 o.rmempty = false
 
+-- 认证页域名（可选）：填了之后未认证跳转、退出登录、认证页预览都用 http://<域名>:<port>，地址栏不再显示路由器 IP
+--   wifiauth.sh 启动时会在主 dnsmasq 加一条本地 A 记录 <域名> → <lan_ip>（已认证设备也能解析、能退出登录）；清空/卸载时删掉
+o = s:option(Value, "portal_host", translate("认证页域名（可选）"),
+	translate("例如 wifiauth.akkdiy.cn（只填域名，不要带 http:// 和端口；留空 = 用路由器 IP）。填了以后：未认证跳转、退出登录、认证页预览都显示 http://域名:端口，地址栏不再出现路由器 IP；路由器会自动把该域名解析到本机（已认证设备也能打开）。想连端口号也不显示，请再勾选下面的「隐藏端口号和路径」。"))
+o.placeholder = "wifiauth.example.com"
+o.rmempty = true
+
+-- 隐藏端口号（可选）：认证页对外地址改用 80 端口 + 根路径 http://<域名或IP>/
+--   未认证设备：nft 把 80 端口重定向到 portal_port（URL 不变）；认证页 uhttpd 把 / 交给 CGI（-E /cgi-bin/portal）
+--   已认证设备：主 uhttpd 的 /www/cgi-bin/portal 转发脚本给认证页 CGI（退出登录 / 预览用）；不改 LuCI 的 80 端口
+--   页面里表单 action 用 /，/img/... 自动走 :portal_port（地址栏始终不显示端口和路径）
+o = s:option(Flag, "portal_port80", translate("隐藏端口号和路径（地址只显示 http://域名/）"),
+	translate("勾选后认证页地址变成 http://<域名或 IP>/（不带 :端口号，也不带 /cgi-bin/portal）；页面里的图片自动从认证页端口取，地址栏始终不显示端口和路径。不改动 LuCI 管理端口。建议同时填上面的「认证页域名」，否则地址栏显示的是路由器 IP（只是不带端口和路径）。注意：已认证设备直接打开 http://<域名或 IP>/ 会进入 LuCI 后台（主 uhttpd 根路径是 LuCI）；退出登录按钮仍可用，退出后自动回到 http://<域名或 IP>/。"))
+o.default = "0"
+o.rmempty = true
+
 o = s:option(Value, "dns_port", translate("DNS 劫持端口"))
 o.default = "15353"
 o.datatype = "port"
@@ -396,8 +432,13 @@ o = s:option(DummyValue, "_page_preview", translate("认证页预览"))
 o.rawhtml = true
 o.value = function()
 	local base = portal_base()
-	return '<a href="' .. attr(base) .. '/" target="_blank" rel="noopener">打开认证页预览 ↗</a>'
-		.. ' <span class="wf-dim">' .. attr(base) .. '/（手机连上 WiFi 会自动弹出这个页面）</span>'
+	-- 可点击的预览地址：已认证的管理员电脑走主 uhttpd 的 /cgi-bin/portal 转发脚本（隐藏模式下 / 会进 LuCI）
+	local link = base .. "/cgi-bin/portal"
+	-- 页面显示给用户看的认证页地址：隐藏模式下是 http://<域名>/
+	local shown = link
+	if port80_on() then shown = base .. "/" end
+	return '<a href="' .. attr(link) .. '" target="_blank" rel="noopener">打开认证页预览 ↗</a>'
+		.. ' <span class="wf-dim">' .. attr(shown) .. '（手机连上 WiFi 会自动弹出这个页面）</span>'
 end
 
 o = s:option(Value, "page_title", translate("页面标题（头像旁显示的名称）"))
@@ -405,64 +446,28 @@ o.default = "WiFi 认证"
 o.rmempty = true
 
 o = s:option(Value, "page_contact", translate("联系方式"))
-o.placeholder = "微信:Akk_NR"
+o.placeholder = "www.akkdiy.cn"
 o.rmempty = true
 
 o = s:option(TextValue, "page_intro", translate("简介"))
 o.rows = 3
 o.rmempty = true
 
-o = s:option(DummyValue, "_avatar_cur", translate("头像（当前）"))
+-- 头像 / LOGO / 轮播图 / 背景图已取消自定义：固定使用内置带版权与官网（© 2026 AWA · www.akkdiy.cn）的图片
+o = s:option(DummyValue, "_brand_assets", translate("认证页图片（固定内置）"))
 o.rawhtml = true
-o.value = function() return img_preview("avatar", "/img/default-avatar.svg", "width:48px;height:48px;border-radius:50%") end
-
-o = s:option(FileUpload, "upload_avatar", translate("上传头像（覆盖当前头像）"))
-o.root_directory = "/etc/luci-uploads"
-o.description = translate("支持 jpg / png / gif / webp，≤ 2MB；选好文件后点「保存并应用」生效")
-o.rmempty = true
-o.write = function(self, section, value) return true end
-
-o = s:option(Flag, "clear_avatar", translate("恢复默认头像"))
-o.rmempty = true
-
-o = s:option(DummyValue, "_logo_cur", translate("LOGO（当前）"))
-o.rawhtml = true
-o.value = function() return img_preview("logo", "", "height:40px;max-width:160px") end
-
-o = s:option(FileUpload, "upload_logo", translate("上传 LOGO（覆盖当前 LOGO）"))
-o.root_directory = "/etc/luci-uploads"
-o.description = translate("支持 jpg / png / gif / webp，≤ 2MB；选好文件后点「保存并应用」生效")
-o.rmempty = true
-o.write = function(self, section, value) return true end
-
-o = s:option(Flag, "clear_logo", translate("清除 LOGO"))
-o.rmempty = true
-
-o = s:option(DummyValue, "_bg_cur", translate("背景图（当前）"))
-o.rawhtml = true
-o.value = function() return img_preview("bg_image", "/img/default-bg.svg", "width:72px;height:110px;border-radius:8px") end
-
-o = s:option(FileUpload, "upload_bg", translate("上传背景图（覆盖当前背景图）"))
-o.root_directory = "/etc/luci-uploads"
-o.description = translate("支持 jpg / png / gif / webp，≤ 2MB；建议竖图（如 750×1334）；选好文件后点「保存并应用」生效")
-o.rmempty = true
-o.write = function(self, section, value) return true end
-
-o = s:option(Flag, "clear_bg", translate("恢复默认背景图"))
-o.rmempty = true
-
-o = s:option(DynamicList, "carousel", translate("轮播图（当前列表）"),
-	translate("最多 5 张；每张一个地址（/img/xxx 或外网 URL），可点后面的删除按钮删掉；留空 = 用内置默认图"))
-o.rmempty = true
-
-o = s:option(FileUpload, "upload_carousel", translate("上传轮播图（追加到列表）"))
-o.root_directory = "/etc/luci-uploads"
-o.description = translate("支持 jpg / png / gif / webp，≤ 2MB；每上传一张追加到轮播图列表（超过 5 张自动丢最早的）；选好文件后点「保存并应用」生效")
-o.rmempty = true
-o.write = function(self, section, value) return true end
-
-o = s:option(Flag, "clear_carousel", translate("清空轮播图（回到默认图）"))
-o.rmempty = true
+o.value = function()
+	local base = portal_asset_base()
+	local function im(src, style)
+		return '<img src="' .. attr(base .. src) .. '" alt="" style="' .. style
+			.. ';object-fit:cover;vertical-align:middle;border:1px solid #e5e7eb;background:#f1f5f9">'
+	end
+	return '<div style="display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap">'
+		.. '<div>' .. im("/img/default-avatar.svg", "width:56px;height:56px;border-radius:50%") .. '<div class="wf-dim">头像</div></div>'
+		.. '<div>' .. im("/img/default-carousel.svg", "width:150px;height:84px;border-radius:8px") .. '<div class="wf-dim">轮播图</div></div>'
+		.. '<div>' .. im("/img/default-bg.svg", "width:57px;height:84px;border-radius:8px") .. '<div class="wf-dim">背景图</div></div>'
+		.. '</div><div class="wf-dim">已取消自定义头像 / LOGO / 轮播图 / 背景图，统一使用上面这些内置图片（已加版权与官网 © 2026 AWA · www.akkdiy.cn），不能上传替换。</div>'
+end
 
 o = s:option(Value, "redirect_url", translate("认证成功后跳转至"))
 o.default = "https://www.baidu.com"
@@ -569,43 +574,20 @@ o = s:option(DummyValue, "_bypass_notes", translate("免认证 MAC · 设备名�
 o.rawhtml = true
 o.value = function() return bypass_html() end
 
--- ============================================================================
--- 认证页图片上传的小工具（commit_handler 用）
--- ============================================================================
-local IMG_DIR = "/usr/share/wifiauth/portal/img"
+-- ========== 关于 / 版权归属 ==========
+-- 作者 / 版权 / GitHub 地址（只显示，不写 uci）
+s = m:section(TypedSection, "wifiauth", translate("关于 / 版权归属"))
+s.anonymous = true
+s.addremove = false
 
-local function fsize(path)
-	local f = io.open(path, "rb")
-	if not f then return nil end
-	local sz = f:seek("end")
-	f:close()
-	return sz
-end
-
--- 按文件头认图片类型（只收 jpg/png/gif/webp；不收 svg/html，防 XSS）
-local function sniff_img(path)
-	local f = io.open(path, "rb")
-	if not f then return nil end
-	local h = f:read(16) or ""
-	f:close()
-	if h:sub(1, 3) == "\255\216\255" then return "jpg" end
-	if h:sub(1, 8) == "\137PNG\r\n\26\n" then return "png" end
-	if h:sub(1, 6) == "GIF87a" or h:sub(1, 6) == "GIF89a" then return "gif" end
-	if h:sub(1, 4) == "RIFF" and h:sub(9, 12) == "WEBP" then return "webp" end
-	return nil
-end
-
-local function copy_file(src, dst)
-	local fi = io.open(src, "rb")
-	if not fi then return false end
-	local data = fi:read("*a")
-	fi:close()
-	if not data or #data == 0 then return false end
-	local fo = io.open(dst, "wb")
-	if not fo then return false end
-	local ok = fo:write(data)
-	fo:close()
-	return ok and true or false
+o = s:option(DummyValue, "_about", translate("作者 / 版权 / GitHub"))
+o.rawhtml = true
+o.value = function()
+	return '<div class="wf-note">'
+		.. '作者：<b>AWA</b>　·　版权：© 2026 AWA　·　官网：<a href="https://www.akkdiy.cn" target="_blank" rel="noopener">www.akkdiy.cn</a><br>'
+		.. 'GitHub：<a href="https://github.com/awahello/openwrt-wifiauth" target="_blank" rel="noopener">github.com/awahello/openwrt-wifiauth</a><br>'
+		.. '<span class="wf-dim">许可：PolyForm Noncommercial License 1.0.0（仅限个人学习、研究等非商业用途）</span>'
+		.. '</div>'
 end
 
 -- 保存后（Save / Save & Apply 都会走到）：把弹窗选中的设备写进免认证 MAC；维护 TOTP 密钥；清理遗留配置；重启服务
@@ -638,52 +620,22 @@ m.commit_handler = function(self, state)
 		uci:set("wifiauth", "main", "auth_methods", "none")
 	end
 
-	-- ⓪.5 认证页图片上传（FileUpload 的临时文件在 /etc/luci-uploads/ 下）：
-	--      校验大小（≤2MB）+ 文件头 → 拷到 /usr/share/wifiauth/portal/img/<slot>-<时间>.<ext>
-	--      同一槽位旧文件删掉；uci 里存 /img/<name>
-	local function do_upload(field, slot)
-		local p = fv(field)
-		if p == "" or p:sub(1, 1) ~= "/" or p:find("%.%.", 1, true) then return nil end
-		local sz = fsize(p)
-		if not sz or sz <= 0 or sz > 2 * 1024 * 1024 then os.remove(p); return nil end
-		local ext = sniff_img(p)
-		if not ext then os.remove(p); return nil end
-		luci.sys.call("mkdir -p " .. IMG_DIR .. " 2>/dev/null")
-		luci.sys.call("rm -f " .. IMG_DIR .. "/" .. slot .. "-* 2>/dev/null")
-		local name = slot .. "-" .. tostring(os.time()) .. "." .. ext
-		local dst = IMG_DIR .. "/" .. name
-		local ok = copy_file(p, dst)
-		os.remove(p)
-		if not ok then return nil end
-		luci.sys.call("chmod 0644 " .. dst .. " 2>/dev/null")
-		return "/img/" .. name
+	-- ⓪.4 认证页域名（可选）：只接受合法域名（小写、带点、不含协议/端口/路径）；留空 = 用路由器 IP（删字段）
+	--      写入/改动后 self.changed 为真 → 后面的 need_restart 会重启服务，wifiauth.sh 启动时同步主 dnsmasq 的本地解析
+	local ph_raw = luci.http.formvalue("cbid.wifiauth.main.portal_host")
+	if ph_raw ~= nil then
+		local ph = clean_host(type(ph_raw) == "table" and ph_raw[1] or ph_raw)
+		if ph ~= "" then
+			uci:set("wifiauth", "main", "portal_host", ph)
+		else
+			pcall(function() uci:delete("wifiauth", "main", "portal_host") end)
+		end
 	end
 
-	local up
-	up = do_upload("upload_avatar", "avatar")
-	if up then uci:set("wifiauth", "main", "avatar", up) end
-	if fv("clear_avatar") == "1" then uci:delete("wifiauth", "main", "avatar") end
-
-	up = do_upload("upload_logo", "logo")
-	if up then uci:set("wifiauth", "main", "logo", up) end
-	if fv("clear_logo") == "1" then uci:delete("wifiauth", "main", "logo") end
-
-	up = do_upload("upload_bg", "bg")
-	if up then uci:set("wifiauth", "main", "bg_image", up) end
-	if fv("clear_bg") == "1" then uci:delete("wifiauth", "main", "bg_image") end
-
-	up = do_upload("upload_carousel", "carousel")
-	if up then
-		local list = uci:get_list("wifiauth", "main", "carousel") or {}
-		while #list >= 5 do table.remove(list, 1) end
-		list[#list + 1] = up
-		uci:set_list("wifiauth", "main", "carousel", list)
-	end
-	if fv("clear_carousel") == "1" then uci:delete("wifiauth", "main", "carousel") end
-
-	-- 清除标志位（别在 uci 里留下 clear_* 垃圾字段）
-	for _, k in ipairs({ "clear_avatar", "clear_logo", "clear_bg", "clear_carousel" }) do
-		uci:delete("wifiauth", "main", k)
+	-- ⓪.5 头像 / LOGO / 轮播图 / 背景图已取消自定义：清掉旧配置里遗留的字段
+	--      （认证页 CGI 固定使用内置带版权与官网的水印图片，不再读这些字段）
+	for _, k in ipairs({ "avatar", "logo", "bg_image", "carousel", "clear_avatar", "clear_logo", "clear_bg", "clear_carousel" }) do
+		pcall(function() uci:delete("wifiauth", "main", k) end)
 	end
 
 	-- ⓪.6 「已认证设备」列表里的操作：取消认证 / 设置过期时间
@@ -797,7 +749,7 @@ m.commit_handler = function(self, state)
 		pcall(function() uci:delete("wifiauth", "main", "bypass_name") end)
 	end
 
-	-- ③ 清理已删除功能的遗留 uci 键（爱快云 / 免认证 IP / 公网 IP 与域名白名单 / 弹窗开关 / 旧模式与旧认证方式参数）
+	-- ③ 清理已删除功能的遗留 uci 键（旧云端认证 / 免认证 IP / 公网 IP 与域名白名单 / 弹窗开关 / 旧模式与旧认证方式参数）
 	for _, k in ipairs({
 		"backend", "cloud_gwid", "cloud_bound", "cloud_bind_code",
 		"auth_mode", "countdown_sec", "phone_code",

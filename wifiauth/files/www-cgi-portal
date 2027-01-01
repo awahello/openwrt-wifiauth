@@ -1,0 +1,3 @@
+#!/bin/sh
+# wifiauth: 80 端口认证页入口（主 uhttpd 的 /cgi-bin/portal 转发到认证页 CGI；由安装包安装，wf_port80_sync 可兜底重建）
+exec /usr/share/wifiauth/portal/cgi-bin/portal "$@"

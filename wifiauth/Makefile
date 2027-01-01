@@ -5,6 +5,8 @@ PKG_VERSION:=1.0.0
 PKG_RELEASE:=1
 
 PKG_LICENSE:=PolyForm-Noncommercial-1.0.0
+PKG_MAINTAINER:=AWA <https://www.akkdiy.cn>
+PKG_URL:=https://github.com/awahello/openwrt-wifiauth
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -21,7 +23,8 @@ define Package/wifiauth/description
   password / user-pass / trial / voucher / TOTP dynamic code auth page,
   MAC whitelist, nftables enforcement (no network until authenticated).
   Only creates its own nftables table (inet wifiauth); does not modify fw4 rules,
-  network config or the main dnsmasq instance. Stop/uninstall restores everything.
+  network config or the main dnsmasq instance (except one local address record when
+  portal_host is set). Stop/uninstall restores everything.
 endef
 
 define Build/Compile
@@ -46,6 +49,11 @@ define Package/wifiauth/install
 	$(INSTALL_DATA) ./files/portal/img/default-bg.svg $(1)/usr/share/wifiauth/portal/img/default-bg.svg
 	$(INSTALL_DATA) ./files/portal/img/default-carousel.svg $(1)/usr/share/wifiauth/portal/img/default-carousel.svg
 	$(INSTALL_BIN)  ./files/portal/cgi-bin/portal $(1)/usr/share/wifiauth/portal/cgi-bin/portal
+	# 80 端口认证页入口（portal_port80=1 时已认证设备走主 uhttpd 的 /cgi-bin/portal → 认证页 CGI）
+	$(INSTALL_DIR) $(1)/www/cgi-bin
+	$(INSTALL_BIN)  ./files/www-cgi-portal $(1)/www/cgi-bin/portal
+	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
+	$(INSTALL_DATA) ./files/wifiauth.keep.d $(1)/lib/upgrade/keep.d/wifiauth
 endef
 
 $(eval $(call BuildPackage,wifiauth))
