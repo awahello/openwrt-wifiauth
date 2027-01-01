@@ -91,15 +91,21 @@ rm -f /usr/share/wifiauth/portal/index.html /usr/share/wifiauth/portal/default.h
 # 配置里有认证密码 / TOTP 密钥 → 只允许 root 读
 chmod 0600 /etc/config/wifiauth 2>/dev/null
 /etc/init.d/wifiauth enable 2>/dev/null
-/etc/init.d/wifiauth restart 2>/dev/null
+# 用 start 而不是 restart：升级时 prerm 已停服务并留了 120 秒内的已认证设备快照（auth_cache），
+# start 会直接恢复（设备不用重新认证）；首次安装 enabled=0 时 start 什么也不做
+/etc/init.d/wifiauth start 2>/dev/null
 exit 0
 EOF
 cat > "$C/prerm" <<'EOF'
 #!/bin/sh
 if [ -z "$IPKG_INSTROOT" ]; then
-	/etc/init.d/wifiauth stop 2>/dev/null
-	# 卸载前清掉本插件在主 dnsmasq 里加的认证页域名解析（只删自己加的那条，然后 reload）
-	[ -f /usr/share/wifiauth/wifiauth.sh ] && ( . /usr/share/wifiauth/wifiauth.sh; wf_dns_clear ) >/dev/null 2>&1
+	# 升级 / 卸载前：先把已认证设备快照到 /tmp/wifiauth/auth_cache（postinst 的 start 在 120 秒内会自动恢复，
+	# 这样 opkg 升级 / 重装不用全屋设备重新认证），再停服务；最后清掉本插件加在主 dnsmasq 里的认证页域名解析
+	if [ -f /usr/share/wifiauth/wifiauth.sh ]; then
+		( . /usr/share/wifiauth/wifiauth.sh; wf_snapshot_auth; wf_stop; wf_dns_clear ) >/dev/null 2>&1
+	else
+		/etc/init.d/wifiauth stop 2>/dev/null
+	fi
 fi
 exit 0
 EOF

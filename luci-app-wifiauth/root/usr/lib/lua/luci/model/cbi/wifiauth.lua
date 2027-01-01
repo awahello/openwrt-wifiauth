@@ -131,6 +131,15 @@ end
 -- 认证页域名（固定值，后台只读不可改）：与 wifiauth.sh 的 WF_FIXED_PORTAL_HOST 保持一致
 --   后台界面只显示、不提供输入框；提交表单时也强制写回这个值，防止旧配置或手动改 uci 后跑偏
 local FIXED_PORTAL_HOST = "wifiauth.akkdiy.cn"
+-- 认证成功后跳转地址（固定值，后台只读不可改）：与 wifiauth.sh 的 WF_FIXED_REDIRECT_URL 保持一致
+local FIXED_REDIRECT_URL = "https://www.akkdiy.cn"
+-- 开启插件（enabled=1）必须启用「密码认证（固定密码）password」，否则不允许开启：
+--   防止全部认证方式失效（例如只启用 TOTP 或卡密）后管理员自己也无法认证上网、进不了后台。
+--   认证方式 token / uci 选项名都是 password；密码留空或没设时用默认密码 admin（与 wifiauth.config、认证页 CGI 一致）
+local REQUIRED_METHOD = "password"
+local DEFAULT_PASS = "admin"
+-- 保存时因「开启但没启用密码认证」被强制关闭的提示：写 /tmp 标记文件，页面下次以 GET 打开时显示一次并删除
+local NOTICE_FILE = "/tmp/wifiauth_luci_notice"
 
 -- 是否隐藏端口号（uci portal_port80=1）：认证页对外地址改用 80 端口（http://<域名或IP>/cgi-bin/portal，不带 :18080）
 local function port80_on()
@@ -357,6 +366,25 @@ s.addremove = false
 o = s:option(Flag, "enabled", translate("启用"))
 o.default = "0"
 o.rmempty = false
+o.description = translate("开启前必须启用下面的「密码认证（固定密码）」；否则保存时会自动关闭「启用」并提示（避免全部认证方式失效，导致无法登录后台）。")
+
+-- 上次保存被强制关闭「启用」时的提示（警告条）：只在下一次 GET 打开页面时显示一次并删除标记文件
+o = s:option(DummyValue, "_enable_notice", " ")
+o.rawhtml = true
+o.value = function()
+	local method = ""
+	pcall(function()
+		method = (luci.http.getenv and luci.http.getenv("REQUEST_METHOD")) or os.getenv("REQUEST_METHOD") or ""
+	end)
+	if method ~= "GET" then return "" end
+	local f = io.open(NOTICE_FILE, "r")
+	if not f then return "" end
+	local msg = f:read("*a") or ""
+	f:close()
+	os.remove(NOTICE_FILE)
+	if msg == "" then return "" end
+	return '<div class="alert-message warning" style="margin:4px 0;padding:8px 12px;line-height:1.6">' .. attr(msg) .. '</div>'
+end
 
 local ifaces = {}
 for n in luci.sys.exec("ls /sys/class/net 2>/dev/null"):gmatch("%S+") do
@@ -394,7 +422,7 @@ end
 --   已认证设备：主 uhttpd 的 /www/cgi-bin/portal 转发脚本给认证页 CGI（退出登录 / 预览用）；不改 LuCI 的 80 端口
 --   页面里表单 action 用 /，/img/... 自动走 :portal_port（地址栏始终不显示端口和路径）
 o = s:option(Flag, "portal_port80", translate("隐藏端口号和路径（地址只显示 http://域名/）"),
-	translate("勾选后认证页地址变成 http://wifiauth.akkdiy.cn/（不带 :端口号，也不带 /cgi-bin/portal）；页面里的图片自动从认证页端口取，地址栏始终不显示端口和路径。不改动 LuCI 管理端口。注意：已认证设备直接打开 http://wifiauth.akkdiy.cn/ 会进入 LuCI 后台（主 uhttpd 根路径是 LuCI）；退出登录按钮仍可用，退出后自动回到 http://wifiauth.akkdiy.cn/。"))
+	translate("勾选后认证页地址变成 http://wifiauth.akkdiy.cn/（不带 :端口号，也不带 /cgi-bin/portal）；页面里的图片自动从认证页端口取，地址栏始终不显示端口和路径。不改动 LuCI 管理端口。勾选后已认证设备直接打开 http://wifiauth.akkdiy.cn/ 仍停在认证页（已认证 / 继续上网 / 退出登录，不再跳 LuCI）；管理员用 http://<路由器IP>/ 打开后台会自动跳到 /cgi-bin/luci/，不受影响；停用或卸载时自动恢复主 uhttpd 的 index_page。"))
 o.default = "0"
 o.rmempty = true
 
@@ -454,9 +482,14 @@ o.value = function()
 		.. '</div><div class="wf-dim">已取消自定义头像 / LOGO / 轮播图 / 背景图，统一使用上面这些内置图片（已加版权与官网 © 2026 AWA · www.akkdiy.cn），不能上传替换。</div>'
 end
 
-o = s:option(Value, "redirect_url", translate("认证成功后跳转至"))
-o.default = "https://www.baidu.com"
-o.rmempty = true
+-- 认证成功后跳转地址：固定为 FIXED_REDIRECT_URL（https://www.akkdiy.cn），后台只读显示、不能修改
+--   认证页「继续上网 →」/ 免认证设备点按钮都走同源 action=go，由 CGI 302 到该地址（CGI 只认 WF_FIXED_REDIRECT_URL）
+o = s:option(DummyValue, "redirect_url", translate("认证成功后跳转至"))
+o.rawhtml = true
+o.value = function()
+	return '<span style="font-weight:600">' .. attr(FIXED_REDIRECT_URL) .. '</span>'
+		.. ' <span class="wf-dim">（固定地址，不可修改；认证成功后「继续上网 →」统一跳转到官网）</span>'
+end
 
 -- ========== 认证方式（全部本地判定） ==========
 s = m:section(TypedSection, "wifiauth", translate("认证方式"))
@@ -479,11 +512,12 @@ o.cfgvalue = function(self, section)
 	if v ~= "" and v ~= "none" then return v end
 	return cur_methods
 end
-o.description = translate("选中的方式都会出现在认证页「选择联网方式」里，用户自己点。一键认证 / 倒计时认证 / 手机认证已移除；动态验证码（TOTP）用验证器 App 里的 6 位动态码认证，密钥和 otpauth 链接见下面。")
+o.description = translate("选中的方式都会出现在认证页「选择联网方式」里，用户自己点。一键认证 / 倒计时认证 / 手机认证已移除；动态验证码（TOTP）用验证器 App 里的 6 位动态码认证，密钥和 otpauth 链接见下面。开启插件（启用）时必须启用「密码认证（固定密码）」，取消它会被自动关闭「启用」。")
 
 o = s:option(Value, "password", translate("密码认证 · 认证密码"))
 o.password = true
 o.rmempty = true
+o.description = translate("开启插件必须启用「密码认证（固定密码）」。留空 = 使用默认密码 admin；启用后请尽快改成自己的密码。")
 
 o = s:option(DynamicList, "users", translate("用户认证 · 账号列表"),
 	translate("每行一个「账号:密码」，例：admin:123456"))
@@ -598,6 +632,8 @@ m.commit_handler = function(self, state)
 	elseif type(am_raw) == "string" then
 		for v in am_raw:gmatch("%S+") do if VALID_METHODS[v] then am_list[#am_list + 1] = v end end
 	end
+	local has_required = false
+	for _, v in ipairs(am_list) do if v == REQUIRED_METHOD then has_required = true end end
 	if #am_list > 0 then
 		uci:set_list("wifiauth", "main", "auth_methods", am_list)
 	else
@@ -605,10 +641,44 @@ m.commit_handler = function(self, state)
 		uci:set("wifiauth", "main", "auth_methods", "none")
 	end
 
+	-- ⓪.1 开启插件必须启用「密码认证（固定密码）password」（默认密码 admin），否则不允许开启：
+	--      例如只启用 TOTP / 卡密、或一个认证方式都没选时，一旦验证器丢失 / 卡密用完，管理员自己也无法认证上网、无法登录后台。
+	--      没启用密码认证就把 enabled 强制改回 0，并写临时提示让下次打开页面显示一次。
+	local force_change = false
+	local en_raw = fv("enabled")
+	local uci_en = uci:get("wifiauth", "main", "enabled")
+	local want_enabled = (en_raw == "1") or (uci_en == "1")
+	if want_enabled and not has_required then
+		uci:set("wifiauth", "main", "enabled", "0")
+		force_change = true
+		pcall(function()
+			local f = io.open(NOTICE_FILE, "w")
+			if f then
+				f:write("已自动关闭「启用」：开启 WiFi 认证必须启用「密码认证（固定密码）」，否则所有认证方式可能都失效，导致无法登录后台。请勾选「密码认证（固定密码）」后再开启。")
+				f:close()
+			end
+		end)
+		luci.sys.call("logger -t wifiauth 'LuCI: refused to enable wifiauth without fixed-password auth'")
+	end
+
+	-- ⓪.2 固定密码留空 / 没设时写入默认密码 admin（与 wifiauth.config、认证页 CGI 的默认值一致）
+	local cur_pw = uci:get("wifiauth", "main", REQUIRED_METHOD)
+	if type(cur_pw) ~= "string" or cur_pw == "" then
+		local new_pw = fv(REQUIRED_METHOD)
+		if new_pw == "" then new_pw = DEFAULT_PASS end
+		uci:set("wifiauth", "main", REQUIRED_METHOD, new_pw)
+		force_change = true
+	end
+
 	-- ⓪.4 认证页域名：锁定为 FIXED_PORTAL_HOST（wifiauth.akkdiy.cn），后台只读不可改
 	--      不管表单提交什么都强制写回固定域名（旧配置/手动改过 uci 的也一并纠正）；改了会触发重启同步 DNS 记录
 	if uci_get("portal_host") ~= FIXED_PORTAL_HOST then
 		uci:set("wifiauth", "main", "portal_host", FIXED_PORTAL_HOST)
+	end
+
+	-- ⓪.41 认证成功后跳转地址：锁定为 FIXED_REDIRECT_URL（https://www.akkdiy.cn），后台只读不可改，提交时强制写回
+	if uci_get("redirect_url") ~= FIXED_REDIRECT_URL then
+		uci:set("wifiauth", "main", "redirect_url", FIXED_REDIRECT_URL)
 	end
 
 	-- ⓪.5 头像 / LOGO / 轮播图 / 背景图已取消自定义：清掉旧配置里遗留的字段
@@ -656,7 +726,8 @@ m.commit_handler = function(self, state)
 	end
 
 	-- 记录「配置有没有真的变」：没变就不重启服务（点「取消认证 / 设置过期」时整个表单也会提交一遍）
-	local need_restart = self.changed
+	-- force_change：上面强制关闭「启用」/ 补写默认密码时也要重启（让服务按新配置停下或生效）
+	local need_restart = self.changed or force_change
 
 	-- ① 动态验证码（TOTP）密钥：
 	--    - 勾了「重新生成」→ 生成新密钥覆盖旧密钥（旧密钥作废），需重启服务
@@ -742,8 +813,11 @@ m.commit_handler = function(self, state)
 	uci:commit("wifiauth")
 
 	-- ⑤ 只有配置真的变了才重启服务（enabled=0 时 restart 什么也不做；restart 会快照/恢复已认证设备）
+	--    后台延迟 2 秒再执行：停用时 wifiauth.sh 会把主 uhttpd 的 index_page 恢复为 cgi-bin/luci 并重启主 uhttpd，
+	--    如果同步执行，会直接把正在返回保存结果的这次 LuCI 请求连接掐断（浏览器报连接重置 / socket hang up）；
+	--    延迟后先让保存响应发完，再重启服务（启用时 nft 规则原子替换，已认证设备在 120 秒快照内自动恢复，不掉线）
 	if need_restart then
-		luci.sys.call("/etc/init.d/wifiauth restart >/dev/null 2>&1")
+		luci.sys.call("(sleep 2; /etc/init.d/wifiauth restart >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &")
 	end
 end
 

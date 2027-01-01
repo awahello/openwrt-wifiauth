@@ -35,7 +35,10 @@ mac="$(wf_mac_by_ip "$ip" 2>/dev/null)"
 ckey="$mac"
 [ -n "$ckey" ] || ckey="ip:$ip"
 ttl="$(wf_uci session_timeout)"; [ -n "$ttl" ] || ttl=3600
-redir="$(wf_uci redirect_url)"; [ -n "$redir" ] || redir="https://www.baidu.com"
+# 认证成功后跳转地址：固定为 WF_FIXED_REDIRECT_URL（https://www.akkdiy.cn，定义在 wifiauth.sh 顶部），
+# 后台不提供修改、也不读 uci redirect_url（锁定跳转地址，防止被改成别的网站）
+redir="$WF_FIXED_REDIRECT_URL"
+[ -n "$redir" ] || redir="https://www.akkdiy.cn"
 title="$(wf_uci page_title)"; [ -n "$title" ] || title="WiFi 认证"
 intro="$(wf_uci page_intro)"
 contact="$(wf_uci page_contact)"
@@ -196,8 +199,9 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		password)
 			pass="$(urldecode "$(fv pass)")"
 			cfg="$(wf_uci password)"
-			# 安全：没设密码（cfg 为空）一律不放行
-			if [ -n "$cfg" ] && [ -n "$pass" ] && [ "$pass" = "$cfg" ]; then ok=1; fi
+			# 固定密码没设/留空时用默认密码 admin（与 wifiauth.config 默认值一致；空输入仍不放行）
+			[ -n "$cfg" ] || cfg="admin"
+			if [ -n "$pass" ] && [ "$pass" = "$cfg" ]; then ok=1; fi
 			[ "$ok" = "1" ] || failmsg="密码不正确，请重新输入" ;;
 		userpass)
 			u="$(urldecode "$(fv username)")"
@@ -335,6 +339,20 @@ elif [ "$req_path" = "$portal_path" ]; then
 		esac
 	fi
 fi
+# 已认证设备用路由器 IP 等非认证页域名打开根路径 /（例如 http://<路由器IP>/ 进 LuCI 后台）：
+#   portal_port80=1 时主 uhttpd 的 index_page 指向本 CGI（让认证页域名根路径认证后仍停在认证页，不跳 LuCI），
+#   所以这里要把「非认证页域名的根路径」302 回 LuCI（/cgi-bin/luci/），后台访问不受影响；
+#   未认证设备走的是认证页 uhttpd（:portal_port），不会命中这个分支，照旧 302 到认证页。
+if [ "$authed" = "1" ] && [ "$is_portal_req" != "1" ] && [ "$req_path" = "/" ] && [ -n "$req_host" ]; then
+	printf 'Status: 302 Found\r\n'
+	printf 'Location: http://%s/cgi-bin/luci/\r\n' "$req_host"
+	printf 'Cache-Control: no-store, no-cache\r\n'
+	printf 'Pragma: no-cache\r\n'
+	printf 'Content-Type: text/html; charset=utf-8\r\n\r\n'
+	printf '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=http://%s/cgi-bin/luci/"><title>LuCI</title></head><body><p><a href="http://%s/cgi-bin/luci/">进入 LuCI 管理后台</a></p></body></html>' "$req_host" "$req_host"
+	exit 0
+fi
+
 if [ "$authed" != "1" ] && [ -n "$portal_url" ] && [ "$is_portal_req" != "1" ]; then
 	case "$QUERY_STRING" in
 		*action=logout*) ;;
@@ -357,7 +375,7 @@ fi
 
 # ---- 继续上网（http://<认证页>/cgi-bin/portal?action=go）：认证成功页「继续上网 →」按钮先走这里，再 302 到「认证成功后跳转至」----
 #   为什么不让按钮直接指向外部网址：未认证时设备的所有 DNS 都被私有 dnsmasq 劫持成路由器 IP（TTL=0，但浏览器 / 系统
-#   仍可能预解析或缓存过该网址 → 连到 10.0.0.109:443，证书不对，点了打不开，看着像「还没恢复网络」）。
+#   仍可能预解析或缓存过该网址 → 连到 <路由器IP>:443，证书不对，点了打不开，看着像「还没恢复网络」）。
 #   改成同源按钮后，认证前页面里根本不出现外部域名；点击时设备已经认证，本页 302 让浏览器按已认证网络重新解析域名 → 立即恢复上网。
 #   未认证（链接被转发 / 认证已过期）→ 302 回认证页；跳转目标经 safe_url 过滤（只允许 http/https/站内路径），防注入。
 go_href="$redir"
@@ -516,7 +534,7 @@ ip_h="$(html_esc "$ip")"
 intro_h="$(html_text "$intro")"
 contact_h="$(html_text "$contact")"
 redir_s="$(safe_url "$redir")"
-[ -n "$redir_s" ] || redir_s="https://www.baidu.com"
+[ -n "$redir_s" ] || redir_s="https://www.akkdiy.cn"
 
 # ---- 渲染模板（portal.html / custom.html 共用，占位符替换） ----
 render_tpl() {

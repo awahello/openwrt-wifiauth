@@ -14,7 +14,7 @@
     {{FORM}}      认证表单 HTML（未认证时：输入框+按钮；已认证时为空）
     {{AUTHED}}    已认证块 HTML（已认证提示 + 继续上网 + 退出登录；未认证时为空）
     {{REMAIN}}    剩余有效期文字，如「有效期还剩 59m59s」
-    {{REDIRECT}}  认证后跳转网址（uci wifiauth.main.redirect_url）
+    {{REDIRECT}}  认证后跳转网址（固定 https://www.akkdiy.cn，后台只读不可改）
     {{MODE}}      第一个启用的认证方式：password / userpass / totp / voucher / trial
     {{STATE}}     guest（未认证）或 authed（已认证）
     {{LOGO}}      LOGO 图片（已取消自定义 LOGO，固定为空）

@@ -49,6 +49,9 @@ wf_lan_ip() {
 # 认证页域名锁定为下面这个值：后台界面只读显示、不提供修改；即使有人手动改 uci portal_host 也不生效
 # （本脚本的本地 DNS 记录、认证页 CGI 的地址生成都只认这个常量，想换域名改这一处即可）。
 WF_FIXED_PORTAL_HOST="wifiauth.akkdiy.cn"
+# 认证成功后跳转地址：锁定为下面这个值（后台只读不可改；认证页「继续上网 →」/ 免认证设备的 action=go 都 302 到这里）
+# 即使有人手动改 uci redirect_url 也不生效；想换地址改这一处即可（LuCI 的 FIXED_REDIRECT_URL 同步改）。
+WF_FIXED_REDIRECT_URL="https://www.akkdiy.cn"
 # 规范化域名：小写、去空白；必须是合法域名（含点、至少一个字母、每段不以 - 开头结尾）；不合法返回空
 wf_norm_host() {
 	local h
@@ -64,6 +67,44 @@ wf_norm_host() {
 #   自己加的那条记在 uci wifiauth.main.portal_dns_entry → 改域名 / 清空域名时能删掉旧条目；
 #   只有真的变了才提交 dhcp 配置并 reload 主 dnsmasq（约 1 秒，不重启网络）。
 #   这样认证通过后点「退出登录」或重新打开 http://<域名>:<端口>/ 也能解析到路由器（否则会解析到公网记录）。
+
+# 主 dnsmasq 是否在监听（默认 53 端口；本插件自己的劫持 dnsmasq 监听的是 15353，不算）
+#   注意：主 dnsmasq 同时负责全屋 DHCP + DNS，它挂了会「连上 WiFi 也拿不到 IP / 不弹认证页 / 全屋断网」
+wf_dnsmasq_alive() {
+	local port
+	port="$(uci -q get dhcp.@dnsmasq[0].port 2>/dev/null)"
+	case "$port" in ''|*[!0-9]*) port=53 ;; esac
+	netstat -lntu 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}\$"
+}
+
+# 让主 dnsmasq 重新加载配置：reload 后确认它还在监听，没起来就兜底 restart / start
+#   实测遇到过 reload 后主 dnsmasq 进入 crash loop 停掉（procd: in a crash loop）→ 全屋 DNS/DHCP 全断；
+#   这里自动救回并写日志，保证插件改 dnsmasq 配置不会把家里网络搞断。
+wf_dnsmasq_reload() {
+	local i=0
+	[ -x /etc/init.d/dnsmasq ] || return 0
+	/etc/init.d/dnsmasq reload >/dev/null 2>&1
+	# 等最多 ~3 秒看主 dnsmasq 是否正常监听（reload 是异步的）
+	while [ "$i" -lt 3 ]; do
+		wf_dnsmasq_alive && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	wf_log "WARN: main dnsmasq not listening after reload, restarting"
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	sleep 1
+	if ! wf_dnsmasq_alive; then
+		/etc/init.d/dnsmasq start >/dev/null 2>&1
+		sleep 1
+	fi
+	if wf_dnsmasq_alive; then
+		wf_log "main dnsmasq recovered after restart"
+	else
+		wf_log "ERROR: main dnsmasq still not listening"
+	fi
+	return 0
+}
+
 wf_dns_sync() {
 	local lan_ip="$1" host want prev cur changed=0
 	host="$(wf_norm_host "$WF_FIXED_PORTAL_HOST")"
@@ -95,7 +136,7 @@ wf_dns_sync() {
 	fi
 	uci -q commit wifiauth 2>/dev/null
 	if [ "$changed" = "1" ]; then
-		[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq reload >/dev/null 2>&1
+		wf_dnsmasq_reload
 		wf_log "portal host dns: [$prev] -> [$want] (main dnsmasq reloaded)"
 	fi
 	return 0
@@ -109,18 +150,73 @@ wf_dns_clear() {
 	uci -q del_list "dhcp.@dnsmasq[0].address=$prev" && uci -q commit dhcp
 	uci -q delete wifiauth.main.portal_dns_entry 2>/dev/null
 	uci -q commit wifiauth 2>/dev/null
-	[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq reload >/dev/null 2>&1
+	wf_dnsmasq_reload
 	wf_log "portal host dns cleared: $prev"
+	return 0
+}
+
+# ---- 主 uhttpd 根路径（/）入口 index_page 管理（portal_port80=1 时用）----
+# 把 /etc/config/uhttpd 的 uhttpd.main.index_page 改成 cgi-bin/portal（/www/cgi-bin/portal → 认证页 CGI）：
+#   已认证设备打开 http://wifiauth.akkdiy.cn/ 仍显示认证页（✅ 已认证 / 继续上网 → / 退出登录），不再跳到 /cgi-bin/luci/；
+#   管理员用 IP 打开 http://<路由器IP>/ 时由认证页 CGI 302 回 /cgi-bin/luci/（LuCI 后台访问不受影响）。
+#   原值记在 uci wifiauth.main.portal_uhttpd_index_prev（portal_uhttpd_index_set=1 表示是插件改的），
+#   停用 / stop / 卸载时 wf_uhttpd_index_restore 恢复原值；只有值真的变了才提交 uhttpd 配置并重启主 uhttpd。
+wf_uhttpd_index_apply() {
+	local cur
+	[ -f /etc/config/uhttpd ] || return 0
+	cur="$(uci -q get uhttpd.main.index_page 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')"
+	if [ "$cur" = "cgi-bin/portal" ]; then
+		# 已经是目标值（例如手动设过 / 上次异常退出）：补记原值，保证停用或卸载时能恢复
+		if [ "$(wf_uci portal_uhttpd_index_set)" != "1" ]; then
+			uci -q set "wifiauth.main.portal_uhttpd_index_prev=cgi-bin/luci"
+			uci -q set "wifiauth.main.portal_uhttpd_index_set=1"
+			uci -q commit wifiauth
+		fi
+		return 0
+	fi
+	if [ "$(wf_uci portal_uhttpd_index_set)" != "1" ]; then
+		uci -q set "wifiauth.main.portal_uhttpd_index_prev=$cur"
+		uci -q set "wifiauth.main.portal_uhttpd_index_set=1"
+		uci -q commit wifiauth
+	fi
+	uci -q delete uhttpd.main.index_page
+	uci -q set "uhttpd.main.index_page=cgi-bin/portal"
+	uci -q commit uhttpd
+	/etc/init.d/uhttpd restart >/dev/null 2>&1
+	wf_log "uhttpd index_page -> cgi-bin/portal (was [$cur])"
+	return 0
+}
+wf_uhttpd_index_restore() {
+	local cur prev
+	[ "$(wf_uci portal_uhttpd_index_set)" = "1" ] || return 0
+	cur="$(uci -q get uhttpd.main.index_page 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')"
+	prev="$(wf_uci portal_uhttpd_index_prev)"
+	[ -n "$prev" ] || prev="cgi-bin/luci"
+	# 只有现在还是插件改的值才恢复，避免覆盖用户后来手动改的设置
+	if [ "$cur" = "cgi-bin/portal" ] && [ -f /etc/config/uhttpd ]; then
+		uci -q delete uhttpd.main.index_page
+		uci -q set "uhttpd.main.index_page=$prev"
+		uci -q commit uhttpd
+		/etc/init.d/uhttpd restart >/dev/null 2>&1
+		wf_log "uhttpd index_page restored -> $prev"
+	fi
+	uci -q delete wifiauth.main.portal_uhttpd_index_prev
+	uci -q delete wifiauth.main.portal_uhttpd_index_set
+	uci -q commit wifiauth
 	return 0
 }
 
 # ---- 隐藏端口号（uci portal_port80=1）----
 # 在 LuCI（主 uhttpd，80 端口）的 cgi-bin 下放一个转发脚本 /www/cgi-bin/portal → 认证页 CGI。
-#   用途：已认证设备访问 http://<域名或IP>/cgi-bin/portal（不带端口）时由主 uhttpd 执行（nft 对已认证设备不再重定向 80）；
+#   用途：已认证设备访问 http://<域名或IP>/cgi-bin/portal（不带端口）或根路径 /（index_page）时由主 uhttpd 执行（nft 对已认证设备不再重定向 80）；
 #   未认证设备的 80 端口仍被 nft redirect 到 :portal_port，走认证页 uhttpd，不经过这个文件。
 #   安装包已带这个文件；这里兜底一次（sysupgrade 重置 /www 或被误删时自动补回）；不是本插件的同名文件不覆盖。
 wf_port80_sync() {
-	[ "$(wf_uci portal_port80)" = "1" ] || return 0
+	if [ "$(wf_uci portal_port80)" != "1" ]; then
+		wf_uhttpd_index_restore
+		return 0
+	fi
+	wf_uhttpd_index_apply
 	local f="/www/cgi-bin/portal"
 	[ -d /www ] || return 0
 	if [ -f "$f" ] && grep -q 'wifiauth' "$f" 2>/dev/null; then
@@ -413,6 +509,13 @@ wf_gen_nft_elements() {
 		esac
 	done
 	[ -s "$WF_AUTH_CACHE" ] || return 0
+	# 只恢复「新鲜」的快照（<=120 秒）：restart / opkg 升级（prerm 先快照 → postinst 再启动，间隔几秒）会恢复已认证设备；
+	# 很久以前的残留快照不恢复，避免把早该过期的设备又放进来
+	local cts now
+	cts="$(cat "$WF_AUTH_CACHE.ts" 2>/dev/null)"
+	now="$(date +%s)"
+	case "$cts" in ''|*[!0-9]*) return 0 ;; esac
+	[ $((now - cts)) -le 120 ] || return 0
 	# 快照格式：一行一个 —— "<mac> <秒>" 或 "ip <地址> <秒>"（秒=0 表示永久）
 	while read -r mac secs extra; do
 		[ -n "$mac" ] || continue
@@ -649,6 +752,7 @@ wf_snapshot_auth() {
 			}
 		}'
 	} > "$WF_AUTH_CACHE.tmp" 2>/dev/null && mv "$WF_AUTH_CACHE.tmp" "$WF_AUTH_CACHE"
+	[ -s "$WF_AUTH_CACHE" ] && date +%s > "$WF_AUTH_CACHE.ts" 2>/dev/null
 }
 
 # 已认证还剩多少（永久认证返回空；按元素第一字段精确匹配 MAC）
@@ -689,19 +793,42 @@ wf_cleanup_procs() {
 }
 
 # 清掉自己的所有东西（nft 表 + 两个进程 + 临时文件；stop / 停用 / 卸载时用）
+#   同时把主 uhttpd 的 index_page 恢复原值（portal_port80=1 时插件改过它）
 wf_cleanup() {
 	nft delete table inet wifiauth 2>/dev/null
 	wf_cleanup_procs
+	wf_uhttpd_index_restore
 }
 
 # ---- start / stop ----
 wf_start() {
 	if [ "$(wf_uci enabled)" != "1" ]; then
 		# 停用状态：如果还有残留实例（比如刚在 LuCI 关掉「启用」后保存），把它们清干净
-		if nft list table inet wifiauth >/dev/null 2>&1 || [ -s "$WF_PID_UHTTPD" ] || [ -s "$WF_PID_DNS" ]; then wf_cleanup; fi
-		rm -f "$WF_AUTH_CACHE"
+		if nft list table inet wifiauth >/dev/null 2>&1 || [ -s "$WF_PID_UHTTPD" ] || [ -s "$WF_PID_DNS" ]; then wf_cleanup; else wf_uhttpd_index_restore; fi
+		rm -f "$WF_AUTH_CACHE" "$WF_AUTH_CACHE.ts"
 		echo "wifiauth: 未启用（/etc/config/wifiauth 里 enabled=0）"
 		return 0
+	fi
+
+	# 开启插件必须启用「密码认证（固定密码）password」（默认密码 admin），否则拒绝启动：
+	#   防止认证方式配错（例如只启用 TOTP / 卡密，或全部取消）后管理员自己也无法认证、无法登录后台。
+	#   LuCI 保存时也会强制关闭「启用」并提示；这里兜底手动改 uci 的情况。
+	#   老配置没有 auth_methods 字段 = 默认密码认证（与认证页 CGI 一致），不算缺失。
+	local methods
+	methods="$(wf_uci auth_methods)"
+	[ -n "$methods" ] || methods="password"
+	case " $methods " in
+		*" password "*) ;;
+		*)
+			wf_log "ERROR: auth_methods missing password (fixed-password auth is required when enabled)"
+			wf_cleanup
+			rm -f "$WF_AUTH_CACHE" "$WF_AUTH_CACHE.ts"
+			echo "wifiauth: 开启插件必须启用「密码认证（固定密码）」，请到 LuCI 勾选后再开启"
+			return 1
+			;;
+	esac
+	if [ -z "$(wf_uci password)" ]; then
+		wf_log "WARN: password is empty, default admin will be used"
 	fi
 
 	local iface portal_port dns_port tmo lan_ip m extra
@@ -750,7 +877,7 @@ wf_start() {
 	wf_gen_nft "$iface" "$dns_port" "$portal_port" "$tmo" "$extra" "$lan_ip"
 	wf_gen_nft_elements "$tmo"
 	nft -f "$WF_TMP/rules.nft" || { wf_log "ERROR: nft load failed"; echo "wifiauth: nft 规则加载失败"; return 1; }
-	rm -f "$WF_AUTH_CACHE"
+	rm -f "$WF_AUTH_CACHE" "$WF_AUTH_CACHE.ts"
 
 	# 3) 劫持用 dnsmasq（只监听 lan_ip:dns_port，所有域名都答 lan_ip）
 	#    local=/#/：其他查询类型（尤其是 AAAA）回 NODATA，不能回 REFUSED —— dnsmasq 2.91 在 no-resolv 下对 AAAA
@@ -813,7 +940,7 @@ case "$0" in
 	*wifiauth.sh)
 		case "$1" in
 			start)   wf_start ;;
-			stop)    wf_stop; rm -f "$WF_AUTH_CACHE" ;;
+			stop)    wf_stop; rm -f "$WF_AUTH_CACHE" "$WF_AUTH_CACHE.ts" ;;
 			restart|reload) wf_snapshot_auth; wf_start ;;
 			status)  wf_status ;;
 			totp)     wf_totp_ensure >/dev/null 2>&1; wf_totp_uri; echo ;;

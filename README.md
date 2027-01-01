@@ -22,7 +22,8 @@ uninstall-on-router.sh  ← 卸干净
 | 认证服务 | `wifiauth` 服务（`/etc/init.d/wifiauth`） |
 | 未认证只弹认证页、不能用网 | nft 劫持 DNS(53) + HTTP(80) → 本地认证页（系统联网检测直接返回认证页 → 自动弹窗）；HTTPS(443) 直接 RST；其余转发全 drop |
 | 放行条件 | 只有 **已认证设备**（MAC 在 `auth` 集合，或三层隧道 IP 在 `auth_ip` 集合）和 **免认证 MAC**（`bypass_mac` → nft `bypass` 集合）能上网 |
-| 密码认证 | `auth_methods` 里的 `password`（一个共享密码） |
+| 密码认证 | `auth_methods` 里的 `password`（一个共享密码）；**开启插件必须启用它**，默认密码 `admin` |
+| 必须启用密码认证（防锁死） | 开启插件（`enabled=1`）必须启用「密码认证（固定密码）」`password`（默认密码 `admin`），否则不允许开启：LuCI 保存时强制关闭「启用」并提示，`wifiauth.sh` 启动时拒绝启动（避免只开 TOTP / 卡密等导致全部认证方式失效、无法登录后台） |
 | 用户认证 | `auth_methods` 里的 `userpass`（账号 + 密码）；**默认认证有效期 24 小时**（`userpass_timeout`，默认 86400 秒，0 = 永久） |
 | 动态验证码认证（TOTP） | `auth_methods` 里的 `totp`：后台生成密钥 + `otpauth://totp/...` 链接，门户里输验证器 App 的 6 位动态码 |
 | 试用认证 | `auth_methods` 里的 `trial`（限时 / 每台一次） |
@@ -30,7 +31,7 @@ uninstall-on-router.sh  ← 卸干净
 | 认证有效期 | `session_timeout`（秒；0 = 永久）；用户认证单独用 `userpass_timeout`（默认 86400 = 24 小时） |
 | 免认证白名单（只认 MAC） | `bypass_mac`（nft `bypass` 集合）；设备名称/备注存 `bypass_name`（LuCI 里看/改，只做识别用） |
 | 认证用户列表 | `wifiauth.sh status` / `nft list set inet wifiauth auth` |
-| 认证后跳转网址 | `redirect_url` |
+| 认证后跳转网址（固定） | `redirect_url` 固定为 `https://www.akkdiy.cn`（后台只读显示，不可修改；认证成功后「继续上网 →」/ 免认证设备统一 302 到官网） |
 | 认证页域名（隐藏 IP，固定） | 固定为 `wifiauth.akkdiy.cn`（后台只读显示，不可修改；要换域名需改 `wifiauth.sh` 的 `WF_FIXED_PORTAL_HOST` 与 `wifiauth.lua` 的 `FIXED_PORTAL_HOST`）：未认证跳转 / 退出登录 / 认证页预览都用 `http://wifiauth.akkdiy.cn:<portal_port>`，路由器自动在主 dnsmasq 加本地解析（已认证设备也能打开） |
 | 隐藏端口号和路径 | `portal_port80=1`（可选）：认证页对外地址改用 80 端口 + 根路径 → `http://<portal_host 或 lan_ip>/`（地址栏不显示 `:18080`，也不显示 `/cgi-bin/portal`）；页面里图片自动走 `http://<host>:<portal_port>/img/...`；不改 LuCI 的 80 端口 |
 | 认证页图片（固定内置） | 头像 / 轮播图 / 背景图固定用内置带版权与官网水印的 SVG（`© 2026 AWA · www.akkdiy.cn`），不显示 LOGO；**已取消自定义头像 / LOGO / 轮播图 / 背景图**（旧 uci 字段忽略） |
@@ -80,7 +81,7 @@ uninstall-on-router.sh  ← 卸干净
 5. 不修改 `/etc/config/network`、`/etc/config/firewall`；`/etc/config/dhcp` 只多一条上面说的认证页域名解析记录（没设 `portal_host` 就完全不碰）。
 6. 优先级：filter `raw - 10`（early）、nat `dstnat - 10`（prerouting）、filter `filter - 10`（forward）→ 都在 fw4 / OpenClash 的链之前跑，但只做自己的事。
 7. **stop 即恢复**：`/etc/init.d/wifiauth stop` 会 `nft delete table inet wifiauth` + 杀掉两个独立进程 → 网络立刻回到没装过的样子（认证页域名的本地解析记录保留，免得每次重启都 reload 主 dnsmasq；清空域名或卸载时删除）。
-8. 默认 `enabled=0`：装完不启用，什么都不做。
+8. 默认 `enabled=0`：装完不启用，什么都不做。开启（`enabled=1`）必须启用「密码认证（固定密码）」`password`（默认密码 `admin`），否则不允许开启（LuCI 强制关回 0；`wifiauth.sh` 拒绝启动）。
 9. `uninstall-on-router.sh` 把文件全删干净，不留残余。
 
 ## 4. 安装
@@ -96,7 +97,8 @@ ssh root@192.168.1.1 'sh /tmp/openwrt-wifiauth/install-on-router.sh'
 ```
 
 然后 **LuCI → 服务 → WiFi 认证**：勾「启用」、设「认证密码」、保存并应用。
-（或命令行：`uci set wifiauth.main.enabled=1; uci set wifiauth.main.password='你的密码'; uci commit wifiauth; /etc/init.d/wifiauth restart`）
+（⚠ 开启插件必须启用「密码认证（固定密码）」`password`，默认密码 `admin`；没启用密码认证时保存会被强制关闭「启用」并提示。首次启用后请尽快把默认密码改成自己的密码。默认配置已带 `list auth_methods 'password'`、`option password 'admin'`。）
+（或命令行：`uci set wifiauth.main.enabled=1; uci set wifiauth.main.password='你的密码'; uci set wifiauth.main.auth_methods='password'; uci commit wifiauth; /etc/init.d/wifiauth restart`）
 
 ### 方法 B：编译 ipk（有 OpenWrt SDK 的话）
 
@@ -114,7 +116,7 @@ opkg install wifiauth_*.ipk luci-app-wifiauth_*.ipk
 
 | 项 | 默认 | 说明 |
 |---|---|---|
-| `enabled` | 0 | 总开关 |
+| `enabled` | 0 | 总开关；**开启（1）必须同时启用 `auth_methods` 里的 `password`（密码认证·固定密码）**，否则不允许开启：LuCI 保存时强制改回 0 并提示，`wifiauth.sh start` 拒绝启动 |
 | `lan_iface` | br-lan | 只对这个接口进来的客户端生效 |
 | `lan_extra` | （空=自动） | 附加的三层接口（WireGuard / Tailscale 这类没有 MAC 的隧道，空格分隔如 `wg0 tailscale0`）。这些接口进来的客户端按 **IP** 认证（`auth_ip` 集合）。空 = 自动检测有 IPv4 的 `wg*` / `tailscale*`（不会选默认路由所在网卡）；`none` = 不处理任何隧道 |
 | `portal_port` | 18080 | 认证页端口（单独 uhttpd 实例；被占用了 start 会报错） |
@@ -123,8 +125,8 @@ opkg install wifiauth_*.ipk luci-app-wifiauth_*.ipk
 | `portal_port80` | 0 | 隐藏端口号和路径：`1` = 认证页对外地址改用 80 端口 + 根路径 `http://wifiauth.akkdiy.cn/`（不带 `:portal_port`，也不带 `/cgi-bin/portal`）。未认证设备 80 仍被 nft 重定向到 `portal_port`，认证页 uhttpd 的 `-E /cgi-bin/portal` 把 `/` 交给 CGI（表单提交到 `/`）；已认证设备退出登录 / 预览走主 uhttpd 的 `/www/cgi-bin/portal` 转发脚本（退出后 302 回 `/`）；页面里的 `/img/...` 自动改成 `http://wifiauth.akkdiy.cn:<portal_port>/img/...`；不改 LuCI 的 80 端口 |
 | `dns_port` | 15353 | 劫持 DNS 的端口（单独 dnsmasq 实例，只监听 lan_ip） |
 | `session_timeout` | 3600 | 认证有效期（秒）；0 = 永久（密码 / 动态验证码 / 上网码等方式用） |
-| `auth_methods` | 列表 | 启用的认证方式（可多选）：`password` 密码 / `userpass` 用户 / `totp` 动态验证码 / `trial` 试用 / `voucher` 上网码；没这个字段 = 密码认证；`none` = 一个都不启用 |
-| `password` | （空） | 密码认证的密码 |
+| `auth_methods` | 列表（默认 `password`） | 启用的认证方式（可多选）：`password` 密码 / `userpass` 用户 / `totp` 动态验证码 / `trial` 试用 / `voucher` 上网码；没这个字段 = 密码认证；`none` = 一个都不启用。**开启插件时必须包含 `password`（密码认证·固定密码）**，否则不允许开启 |
+| `password` | `admin` | 密码认证（固定密码）的密码；留空 / 没设时按默认 `admin` 处理（开启插件必须启用密码认证；首次启用后请尽快改成自己的密码） |
 | `users` | 列表 | 用户认证账号，每项 `账号:密码` |
 | `userpass_timeout` | 86400 | 用户认证（`userpass`）的认证有效期（秒）；**默认 86400 = 24 小时**；0 = 永久；没写或留空也按 24 小时算 |
 | `vouchers` | 列表 | 上网码认证的卡密（一次性） |
@@ -134,7 +136,7 @@ opkg install wifiauth_*.ipk luci-app-wifiauth_*.ipk
 | `page_title` / `page_contact` / `page_intro` | — | 认证页文字：标题 / 联系方式 / 简介 |
 | `avatar` / `logo` / `bg_image` / `carousel` | （已停用） | 已取消自定义头像 / LOGO / 轮播图 / 背景图：认证页固定用内置带版权与官网水印的图片（`/img/default-avatar.svg`、`/img/default-carousel.svg`、`/img/default-bg.svg`），不显示 LOGO；旧配置里残留的这些字段会被忽略，LuCI 保存时清掉 |
 | `ios_mac_inherit` | 1 | iPhone 私有地址「轮换」后免重认证（按 DHCP 主机名继承认证） |
-| `redirect_url` | https://www.baidu.com | 认证成功后页面跳转 |
+| `redirect_url` | `https://www.akkdiy.cn` | 认证成功后跳转地址（**固定，后台只读不可改**；运行时只认 `WF_FIXED_REDIRECT_URL`，手动改 uci 也不生效）。认证页「继续上网 →」/ 免认证设备点按钮走同源 `?action=go`，由 CGI 302 到该地址 |
 | `bypass_mac` | 列表 | 免认证 MAC（唯一免认证方式；不在这里又没认证的设备只能看认证页） |
 | `bypass_name` | 列表 | 免认证 MAC 的备注 / 设备名称，每项 `mac=备注`（只给 LuCI 后台辨认设备用，`wifiauth.sh` 不读、不影响认证；LuCI 里「免认证 MAC · 设备名称 / 备注」表格可看当前识别到的设备名并编辑） |
 
@@ -173,7 +175,7 @@ netstat -lntup | grep -E '18080|15353'   # 两个独立实例在听
 - 免认证只认 MAC（`bypass_mac`），没有免认证 IP / 域名白名单；三层隧道客户端只能认证。
 - 认证状态存在 nft 集合里，**路由器重启后清空**（要重新认证）。
 - 未认证客户端 IPv6 也会被 drop（`iifname` + `drop` 不分 v4/v6）。
-- 认证页域名（`portal_host`）：默认地址是 `http://<域名>:<portal_port>/cgi-bin/portal`（带端口号和路径）；勾选「隐藏端口号和路径（`portal_port80=1`）」后变成 `http://<域名>/`（80 端口，不带端口、不带 `/cgi-bin/portal`）。80 端口本来就是 OpenWrt 后台 LuCI 的 uhttpd：只多了一个 `/www/cgi-bin/portal` 转发脚本，不改 LuCI 监听；未认证设备的 80 被 nft 重定向到 `:portal_port`（认证页 uhttpd 把 `/` 交给 CGI），已认证设备退出登录走主 uhttpd 的转发脚本（退出后 302 回 `/`）。注意：已认证设备**直接打开** `http://<域名>/` 会进入 LuCI 后台（主 uhttpd 根路径是 LuCI），认证成功页本身显示在 `/`，点「继续上网 →」或「退出登录」都正常。「继续上网 →」实际指向认证页自己的 `cgi-bin/portal?action=go`：认证成功后由 CGI 再 302 到 `redirect_url`（跳转目标经 `safe_url` 校验，只允许 http/https/站内路径），认证前页面里不出现外部域名，避免设备在未认证时被劫持 DNS 解析/缓存过该域名导致点开打不开；未认证访问 `action=go` 会 302 回认证页。私有 dnsmasq 的劫持应答 TTL=0（`local-ttl=0`），认证通过后立刻按正常 DNS 重新解析。HTTPS 没有受信任证书，无法做认证页（仍是 RST）。设备如果开了 DoH / 私有 DNS（不走路由器 DNS），可能解析到公网记录而不是路由器，此时把该域名的公网 A 记录也改成路由器 LAN IP，或让设备使用路由器 DNS。另外 `.akkdiy.cn` 泛域名公网解析是 `127.0.0.1`，所以 `portal_host` 用 `*.akkdiy.cn` 时已认证设备必须靠路由器主 dnsmasq 的本地 A 记录（本插件自动维护）——设备绕过路由器 DNS 时请把公网 A 记录改成路由器 LAN IP。
+- 认证页域名（`portal_host`）：默认地址是 `http://<域名>:<portal_port>/cgi-bin/portal`（带端口号和路径）；勾选「隐藏端口号和路径（`portal_port80=1`）」后变成 `http://<域名>/`（80 端口，不带端口、不带 `/cgi-bin/portal`）。80 端口本来就是 OpenWrt 后台 LuCI 的 uhttpd：只多了一个 `/www/cgi-bin/portal` 转发脚本，不改 LuCI 监听；未认证设备的 80 被 nft 重定向到 `:portal_port`（认证页 uhttpd 把 `/` 交给 CGI），已认证设备退出登录走主 uhttpd 的转发脚本（退出后 302 回 `/`）。已认证设备直接打开 `http://<域名>/` 仍停在认证页（✅ 已认证 / 继续上网 → / 退出登录），不再跳 LuCI：`portal_port80=1` 时 wifiauth.sh 会把主 uhttpd 的 `uhttpd.main.index_page` 临时改成 `cgi-bin/portal`（原值记在 uci `portal_uhttpd_index_prev`，停用/停止/卸载自动恢复）；管理员用 IP 打开 `http://<路由器IP>/` 时由 CGI 302 到 `/cgi-bin/luci/`，LuCI 后台访问不受影响。「继续上网 →」实际指向认证页自己的 `cgi-bin/portal?action=go`：认证成功后由 CGI 再 302 到 `redirect_url`（跳转目标经 `safe_url` 校验，只允许 http/https/站内路径），认证前页面里不出现外部域名，避免设备在未认证时被劫持 DNS 解析/缓存过该域名导致点开打不开；未认证访问 `action=go` 会 302 回认证页。私有 dnsmasq 的劫持应答 TTL=0（`local-ttl=0`），认证通过后立刻按正常 DNS 重新解析。HTTPS 没有受信任证书，无法做认证页（仍是 RST）。设备如果开了 DoH / 私有 DNS（不走路由器 DNS），可能解析到公网记录而不是路由器，此时把该域名的公网 A 记录也改成路由器 LAN IP，或让设备使用路由器 DNS。另外 `.akkdiy.cn` 泛域名公网解析是 `127.0.0.1`，所以 `portal_host` 用 `*.akkdiy.cn` 时已认证设备必须靠路由器主 dnsmasq 的本地 A 记录（本插件自动维护）——设备绕过路由器 DNS 时请把公网 A 记录改成路由器 LAN IP。
 
 ## 8. 卸载
 
@@ -204,7 +206,7 @@ cp /usr/share/wifiauth/portal/custom.html.example /usr/share/wifiauth/portal/cus
 | `{{FORM}}` | 认证表单 HTML（未认证时：输入框+按钮；已认证时为空） |
 | `{{AUTHED}}` | 已认证块（提示 + 继续上网 + 退出登录；未认证时为空） |
 | `{{REMAIN}}` | 剩余有效期文字，如「有效期还剩 59m59s」 |
-| `{{REDIRECT}}` | 认证后跳转网址（`redirect_url`） |
+| `{{REDIRECT}}` | 认证后跳转网址（固定 `https://www.akkdiy.cn`） |
 | `{{MODE}}` | 第一个启用的认证方式：password / userpass / totp / voucher / trial |
 | `{{STATE}}` | guest（未认证）/ authed（已认证） |
 | `{{AVATAR}}` / `{{BG}}` | 头像 / 页面背景图地址（固定为内置带版权与官网水印的 `default-avatar.svg` / `default-bg.svg`） |
@@ -234,8 +236,8 @@ LuCI → 服务 → WiFi 认证。只有本地认证一种模式，页面区块�
 | 区块 | 选项 |
 |---|---|
 | 基本设置 | enabled、lan_iface（自动列网卡）、lan_extra（附加三层接口）、portal_port、**portal_host（认证页域名，固定 wifiauth.akkdiy.cn，只读不可改）**、**portal_port80（隐藏端口号，用 80 端口访问认证页）**、dns_port、session_timeout |
-| 认证页外观 | 认证页预览链接、page_title、page_contact（提示 `www.akkdiy.cn`）、page_intro、**认证页图片（固定内置：带版权与官网水印的头像 / 轮播图 / 背景图，只读预览，已取消自定义上传）**、redirect_url |
-| 认证方式 | auth_methods（多选：密码 / 用户 / 动态验证码 / 试用 / 上网码）+ 各方式参数（密码、users、**userpass_timeout（用户认证有效期，默认 86400 = 24 小时）**、trial_timeout/trial_once、vouchers）+ **动态验证码（TOTP）**：显示当前密钥与 `otpauth://` 链接、totp_issuer、勾选重新生成密钥 |
+| 认证页外观 | 认证页预览链接、page_title、page_contact（提示 `www.akkdiy.cn`）、page_intro、**认证页图片（固定内置：带版权与官网水印的头像 / 轮播图 / 背景图，只读预览，已取消自定义上传）**、**redirect_url（认证成功后跳转至，固定 https://www.akkdiy.cn，只读不可改）** |
+| 认证方式 | auth_methods（多选：密码 / 用户 / 动态验证码 / 试用 / 上网码；**开启插件必须启用「密码认证（固定密码）」，否则保存时强制关闭「启用」并提示**）+ 各方式参数（密码，默认 `admin`、users、**userpass_timeout（用户认证有效期，默认 86400 = 24 小时）**、trial_timeout/trial_once、vouchers）+ **动态验证码（TOTP）**：显示当前密钥与 `otpauth://` 链接、totp_issuer、勾选重新生成密钥 |
 | 已认证设备 | 已认证设备表（IP / MAC / 主机名 / 认证方式 / 用户 / 剩余有效期，含三层 IP 客户端）+「取消认证」「设置过期（分钟）」+ ios_mac_inherit 开关 |
 | 免认证设置 | 选择设备加入免认证（弹窗多选）、bypass_mac、**免认证 MAC · 设备名称 / 备注**（每个 MAC 显示当前识别到的设备名/IP，可填备注，保存到 `bypass_name`） |
 | 关于 / 版权归属 | 作者 AWA、© 2026 AWA、官网 www.akkdiy.cn、GitHub 仓库链接、许可说明（只显示，不写配置） |
@@ -255,8 +257,9 @@ LuCI → 服务 → WiFi 认证。只有本地认证一种模式，页面区块�
   若新 MAC 的第一条请求是苹果/安卓的「有没有门户」探测，直接回 `Success` / `204` → 系统不弹认证页。
 - **免认证 MAC 的设备名称 / 备注**：`bypass_name` 列表每项 `mac=备注`；LuCI「免认证 MAC · 设备名称 / 备注」表格实时显示每个免认证 MAC 当前在 DHCP 租约 / ARP 里的设备名和 IP，旁边的备注框可改（留空保存 = 清掉备注），保存后只保留还在 `bypass_mac` 里的 MAC。用「选择设备加入免认证」弹窗新勾选的设备会自动把当前 DHCP 主机名记成备注。备注只用于后台辨认，不影响防火墙规则。
 - **iPhone 小贴士**：默认认证页底部有可折叠卡片「iPhone 老要重新认证？」，里面三步图文：设置 → 无线局域网 → 该网络 `(i)` → 私有无线局域网地址改成「固定」（或关闭）。
+- **认证成功后跳转至（固定 https://www.akkdiy.cn）**：「基本设置 → 认证成功后跳转至」只读显示 `https://www.akkdiy.cn`，没有输入框、不能修改（提交时强制写回该值；认证页 CGI 只认 `WF_FIXED_REDIRECT_URL`，手动改 uci `redirect_url` 也不生效）。认证成功页的「继续上网 →」和免认证设备的按钮走同源 `/cgi-bin/portal?action=go`，已认证时 302 到 `https://www.akkdiy.cn`（no-store）。
 - **认证页域名（固定 wifiauth.akkdiy.cn）**：「基本设置 → 认证页域名」只读显示 `wifiauth.akkdiy.cn`，没有输入框、不能修改（提交时强制写回该值；认证页 CGI 和 `wf_dns_sync` 只认 `WF_FIXED_PORTAL_HOST`，手动改 uci 也不生效）。认证页跳转地址是 `http://wifiauth.akkdiy.cn:<portal_port>/cgi-bin/portal`（勾选隐藏端口后是 `http://wifiauth.akkdiy.cn/`）——Windows 地址栏、iPhone 门户标题都显示域名，不再显示路由器 IP。原理：未认证设备的 DNS 被私有 dnsmasq 劫持（所有域名都答路由器 IP）；已认证设备由 `wifiauth.sh` 在主 dnsmasq 配置里加一条 `address=/wifiauth.akkdiy.cn/<lan_ip>` 本地解析（`dhcp.@dnsmasq[0].address`，只加这一条，改动才 reload 主 dnsmasq 约 1 秒；卸载会删掉）。
-- **隐藏端口号和路径（portal_port80）**：再勾选「隐藏端口号和路径（地址只显示 http://域名/）」后，认证页地址变成 `http://wifiauth.akkdiy.cn/`（不带 `:18080`，也不带 `/cgi-bin/portal`）。实现：① 未认证设备的 80 端口本来就被 nft 重定向到 `:portal_port`，URL 不变，认证页 uhttpd 的 `-E /cgi-bin/portal` 把根路径 `/` 交给 CGI，表单 `action="/"`；② 已认证设备 80 端口直达主 uhttpd，`/www/cgi-bin/portal` 转发脚本（`exec /usr/share/wifiauth/portal/cgi-bin/portal`，服务启动时缺失会自动补回）负责退出登录（链接仍是 `/cgi-bin/portal?action=logout`，退出后 302 回 `/`）和 LuCI 预览；③ 页面里的 `/img/...` 自动改成 `http://wifiauth.akkdiy.cn:18080/img/...`（浏览器直接向认证页 uhttpd 取图，地址栏始终不显示端口）。LuCI 的 80 端口监听不改。已认证设备直接打开 `http://wifiauth.akkdiy.cn/` 会进入 LuCI 后台（主 uhttpd 根路径是 LuCI），这是该方案的已知限制。
+- **隐藏端口号和路径（portal_port80）**：再勾选「隐藏端口号和路径（地址只显示 http://域名/）」后，认证页地址变成 `http://wifiauth.akkdiy.cn/`（不带 `:18080`，也不带 `/cgi-bin/portal`）。实现：① 未认证设备的 80 端口本来就被 nft 重定向到 `:portal_port`，URL 不变，认证页 uhttpd 的 `-E /cgi-bin/portal` 把根路径 `/` 交给 CGI，表单 `action="/"`；② 已认证设备 80 端口直达主 uhttpd，`/www/cgi-bin/portal` 转发脚本（`exec /usr/share/wifiauth/portal/cgi-bin/portal`，服务启动时缺失会自动补回）负责退出登录（链接仍是 `/cgi-bin/portal?action=logout`，退出后 302 回 `/`）和 LuCI 预览；③ 页面里的 `/img/...` 自动改成 `http://wifiauth.akkdiy.cn:18080/img/...`（浏览器直接向认证页 uhttpd 取图，地址栏始终不显示端口）。LuCI 的 80 端口监听不改。④ `portal_port80=1` 时 wifiauth.sh 还会把 `/etc/config/uhttpd` 的 `uhttpd.main.index_page` 临时改成 `cgi-bin/portal`（原值记在 uci `wifiauth.main.portal_uhttpd_index_prev`/`portal_uhttpd_index_set`，停用/停止/卸载自动改回并重启主 uhttpd）：已认证设备直接打开 `http://wifiauth.akkdiy.cn/` 仍停在认证页（✅ 已认证 / 继续上网 → / 退出登录），不再跳 `/cgi-bin/luci/`；管理员用 IP 打开 `http://<路由器IP>/` 时由 CGI 302 回 `/cgi-bin/luci/`，LuCI 后台访问不受影响。
 - **随路由器备份**：`/lib/upgrade/keep.d/wifiauth` 列出插件后台数据 `/etc/config/wifiauth`（认证密码、账号、卡密、TOTP 密钥、免认证 MAC 与备注、认证页域名、隐藏端口开关、页面文字等全部配置），LuCI「系统 → 备份/升级 → 生成备份」/ `sysupgrade -b` 会一起打包，恢复备份 / 刷机保留配置后自动还原。认证页图片已取消自定义（随安装包提供），不再需要备份图片；已认证设备名单在 `/tmp` 属于临时状态，不备份。
 - 未认证设备访问任何 http 网址 / 路由器 LuCI / 系统联网探测地址，CGI 都会 302 跳转到 `http://wifiauth.akkdiy.cn<:portal_port>/cgi-bin/portal`（开了 `portal_port80` 则跳到 `http://wifiauth.akkdiy.cn/`；认证页本身不跳转，避免死循环）；退出登录或被「取消认证」后同样立刻恢复这种拦截（取消认证/退出登录立即删 nft auth 元素，下一个请求就 302 回认证页，HTTPS 立即被 RST）。
 - **免认证设备视同已认证**：`bypass_mac` 里的设备打开认证页显示「✅ 免认证设备，可以上网了」+「继续上网 →」（没有退出登录按钮），`?action=go` 直接 302 到 `redirect_url`，`?action=status` 返回 1。
@@ -268,7 +271,7 @@ LuCI → 服务 → WiFi 认证。只有本地认证一种模式，页面区块�
 
 ## 11. 认证方式：本地认证（密码 / 用户 / 动态验证码 / 试用 / 上网码）
 
-`auth_methods` 是列表（可多选，认证页按 `pass userpass trial voucher totp` 里的顺序出按钮，哪个勾了出哪个）：`uci add_list wifiauth.main.auth_methods=totp`（或 LuCI → 认证方式 里勾）。
+`auth_methods` 是列表（可多选，认证页按 `pass userpass trial voucher totp` 里的顺序出按钮，哪个勾了出哪个）：`uci add_list wifiauth.main.auth_methods=totp`（或 LuCI → 认证方式 里勾）。**开启插件（`enabled=1`）必须启用「密码认证（固定密码）」`password`（默认密码 `admin`），否则不允许开启**（LuCI 保存时强制关闭并提示，`wifiauth.sh` 启动拒绝，避免只开 TOTP / 卡密等导致全部认证方式失效、无法登录后台）。
 
 | 方式 | 值 | 说明 |
 |---|---|---|
@@ -282,7 +285,7 @@ LuCI → 服务 → WiFi 认证。只有本地认证一种模式，页面区块�
 - 命令行查看 / 重置 TOTP：`wifiauth.sh totp` 输出当前 `otpauth://` 链接（没密钥会自动生成）；`wifiauth.sh totp-new` 重新生成密钥并输出新链接。
 - 依赖：`openssl`（TOTP HMAC 计算；OpenWrt 包 `openssl-util`，24.10 默认自带 `/usr/bin/openssl`）。
 - 已删除：一键认证（click）、倒计时认证（countdown）、手机认证（phone）；旧版 `auth_mode` / `backend` / 云端相关字段不再使用（保存时自动清理）。
-- 安全：`password` 没设时密码认证一律失败；TOTP 校验只接受 6 位数字，密钥只在 LuCI（已登录管理员）里显示。
+- 安全：密码认证输入不能为空；`password` 留空 / 没设时按默认密码 `admin` 处理（开启插件必须启用密码认证，启用后请尽快改掉默认密码）；TOTP 校验只接受 6 位数字，密钥只在 LuCI（已登录管理员）里显示。
 
 **为什么 LuCI 用 `commit_handler` 而不是 `on_after_commit`**（给改代码的人）：
 - 新版 LuCI（25.12）的 uci 是 rpcd 会话暂存（ubus），命令行 `uci` 看不到表单刚提交的值 → 统一走 `luci.model.uci`（`self.uci`）。
