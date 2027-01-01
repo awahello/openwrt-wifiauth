@@ -31,7 +31,7 @@ uninstall-on-router.sh  ← 卸干净
 | 免认证白名单（只认 MAC） | `bypass_mac`（nft `bypass` 集合）；设备名称/备注存 `bypass_name`（LuCI 里看/改，只做识别用） |
 | 认证用户列表 | `wifiauth.sh status` / `nft list set inet wifiauth auth` |
 | 认证后跳转网址 | `redirect_url` |
-| 认证页域名（隐藏 IP） | `portal_host`（可选，如 `wifiauth.akkdiy.cn`）：未认证跳转 / 退出登录 / 认证页预览都用 `http://<域名>:<portal_port>`，路由器自动在主 dnsmasq 加本地解析（已认证设备也能打开）；不填 = 用路由器 IP |
+| 认证页域名（隐藏 IP，固定） | 固定为 `wifiauth.akkdiy.cn`（后台只读显示，不可修改；要换域名需改 `wifiauth.sh` 的 `WF_FIXED_PORTAL_HOST` 与 `wifiauth.lua` 的 `FIXED_PORTAL_HOST`）：未认证跳转 / 退出登录 / 认证页预览都用 `http://wifiauth.akkdiy.cn:<portal_port>`，路由器自动在主 dnsmasq 加本地解析（已认证设备也能打开） |
 | 隐藏端口号和路径 | `portal_port80=1`（可选）：认证页对外地址改用 80 端口 + 根路径 → `http://<portal_host 或 lan_ip>/`（地址栏不显示 `:18080`，也不显示 `/cgi-bin/portal`）；页面里图片自动走 `http://<host>:<portal_port>/img/...`；不改 LuCI 的 80 端口 |
 | 认证页图片（固定内置） | 头像 / 轮播图 / 背景图固定用内置带版权与官网水印的 SVG（`© 2026 AWA · www.akkdiy.cn`），不显示 LOGO；**已取消自定义头像 / LOGO / 轮播图 / 背景图**（旧 uci 字段忽略） |
 | 随路由器备份 | 插件后台数据通过 `/lib/upgrade/keep.d/wifiauth` 纳入 OpenWrt 系统备份（LuCI「系统 → 备份/升级 → 生成备份」/ `sysupgrade -b`）：`/etc/config/wifiauth`（密码、账号、卡密、TOTP 密钥、免认证 MAC 与备注、认证页域名、端口设置等全部配置） |
@@ -118,9 +118,9 @@ opkg install wifiauth_*.ipk luci-app-wifiauth_*.ipk
 | `lan_iface` | br-lan | 只对这个接口进来的客户端生效 |
 | `lan_extra` | （空=自动） | 附加的三层接口（WireGuard / Tailscale 这类没有 MAC 的隧道，空格分隔如 `wg0 tailscale0`）。这些接口进来的客户端按 **IP** 认证（`auth_ip` 集合）。空 = 自动检测有 IPv4 的 `wg*` / `tailscale*`（不会选默认路由所在网卡）；`none` = 不处理任何隧道 |
 | `portal_port` | 18080 | 认证页端口（单独 uhttpd 实例；被占用了 start 会报错） |
-| `portal_host` | （空） | 认证页域名（可选，如 `wifiauth.akkdiy.cn`；只填域名，不带 `http://` 和端口）。填了以后未认证 302 / 退出登录 / 认证页预览都用 `http://<portal_host>:<portal_port>`（地址栏显示域名不显示 IP）；服务启动时自动在主 dnsmasq 加本地 A 记录 `<portal_host> → <lan_ip>`（写进 `dhcp.@dnsmasq[0].address`，已认证设备也能解析），清空或卸载时删掉 |
+| `portal_host` | `wifiauth.akkdiy.cn` | 认证页域名（**固定，后台只读不可改**；运行时只认 `WF_FIXED_PORTAL_HOST`，手动改 uci 也不生效）。未认证 302 / 退出登录 / 认证页预览都用 `http://wifiauth.akkdiy.cn:<portal_port>`（地址栏显示域名不显示 IP）；服务启动时自动在主 dnsmasq 加本地 A 记录 `wifiauth.akkdiy.cn → <lan_ip>`（写进 `dhcp.@dnsmasq[0].address`，已认证设备也能解析），卸载时删掉 |
 | `portal_dns_entry` | （自动） | 内部状态：本插件在主 dnsmasq 里加的那条解析记录（如 `/wifiauth.akkdiy.cn/192.168.1.1`），用于换域名 / 清空 / 卸载时精确删除；不用手改 |
-| `portal_port80` | 0 | 隐藏端口号和路径：`1` = 认证页对外地址改用 80 端口 + 根路径 `http://<portal_host 或 lan_ip>/`（不带 `:portal_port`，也不带 `/cgi-bin/portal`）。未认证设备 80 仍被 nft 重定向到 `portal_port`，认证页 uhttpd 的 `-E /cgi-bin/portal` 把 `/` 交给 CGI（表单提交到 `/`）；已认证设备退出登录 / 预览走主 uhttpd 的 `/www/cgi-bin/portal` 转发脚本（退出后 302 回 `/`）；页面里的 `/img/...` 自动改成 `http://<host>:<portal_port>/img/...`；不改 LuCI 的 80 端口。建议同时设 `portal_host` |
+| `portal_port80` | 0 | 隐藏端口号和路径：`1` = 认证页对外地址改用 80 端口 + 根路径 `http://wifiauth.akkdiy.cn/`（不带 `:portal_port`，也不带 `/cgi-bin/portal`）。未认证设备 80 仍被 nft 重定向到 `portal_port`，认证页 uhttpd 的 `-E /cgi-bin/portal` 把 `/` 交给 CGI（表单提交到 `/`）；已认证设备退出登录 / 预览走主 uhttpd 的 `/www/cgi-bin/portal` 转发脚本（退出后 302 回 `/`）；页面里的 `/img/...` 自动改成 `http://wifiauth.akkdiy.cn:<portal_port>/img/...`；不改 LuCI 的 80 端口 |
 | `dns_port` | 15353 | 劫持 DNS 的端口（单独 dnsmasq 实例，只监听 lan_ip） |
 | `session_timeout` | 3600 | 认证有效期（秒）；0 = 永久（密码 / 动态验证码 / 上网码等方式用） |
 | `auth_methods` | 列表 | 启用的认证方式（可多选）：`password` 密码 / `userpass` 用户 / `totp` 动态验证码 / `trial` 试用 / `voucher` 上网码；没这个字段 = 密码认证；`none` = 一个都不启用 |
@@ -233,7 +233,7 @@ LuCI → 服务 → WiFi 认证。只有本地认证一种模式，页面区块�
 
 | 区块 | 选项 |
 |---|---|
-| 基本设置 | enabled、lan_iface（自动列网卡）、lan_extra（附加三层接口）、portal_port、**portal_host（认证页域名，可选，如 wifiauth.akkdiy.cn）**、**portal_port80（隐藏端口号，用 80 端口访问认证页）**、dns_port、session_timeout |
+| 基本设置 | enabled、lan_iface（自动列网卡）、lan_extra（附加三层接口）、portal_port、**portal_host（认证页域名，固定 wifiauth.akkdiy.cn，只读不可改）**、**portal_port80（隐藏端口号，用 80 端口访问认证页）**、dns_port、session_timeout |
 | 认证页外观 | 认证页预览链接、page_title、page_contact（提示 `www.akkdiy.cn`）、page_intro、**认证页图片（固定内置：带版权与官网水印的头像 / 轮播图 / 背景图，只读预览，已取消自定义上传）**、redirect_url |
 | 认证方式 | auth_methods（多选：密码 / 用户 / 动态验证码 / 试用 / 上网码）+ 各方式参数（密码、users、**userpass_timeout（用户认证有效期，默认 86400 = 24 小时）**、trial_timeout/trial_once、vouchers）+ **动态验证码（TOTP）**：显示当前密钥与 `otpauth://` 链接、totp_issuer、勾选重新生成密钥 |
 | 已认证设备 | 已认证设备表（IP / MAC / 主机名 / 认证方式 / 用户 / 剩余有效期，含三层 IP 客户端）+「取消认证」「设置过期（分钟）」+ ios_mac_inherit 开关 |
@@ -249,16 +249,18 @@ LuCI → 服务 → WiFi 认证。只有本地认证一种模式，页面区块�
 - **已认证设备**：列表来自 nft 的 `auth`（MAC）+ `auth_ip`（三层 IP）集合（真实状态）+ `/tmp/wifiauth/authdb`（IP / 方式 / 用户 / 主机名；三层客户端的 key 是 `ip:<IP>`）。
   「取消认证」= `nft delete element ... auth { MAC }` + 删 authdb 记录 → 设备立刻被踢下线，再访问任何 http 网址都会 302 回认证页，必须重新认证；
   「设置过期」= 重设该 MAC 的 timeout（填分钟数，0/留空 = 永久）。这两个操作**不重启服务**（只改 nft 集合）。
-  `restart` 前会把 auth 集合快照到 `/tmp/wifiauth/auth_cache`、start 后恢复 → 改配置 / 改认证页域名不会把已认证设备全踢下线。
+  `restart` 会先把当前 auth/auth_ip 集合快照到 `/tmp/wifiauth/auth_cache`，再把「表定义 + 免认证 MAC + 快照设备」写进同一份 nft 规则文件、一次 `nft -f` 原子替换（旧规则一直生效到新规则提交，没有空窗）；随后只重启自己的 uhttpd / dnsmasq 两个进程 → 改配置期间已认证设备不断线、未认证设备也不会被短暂放行。
 - **iPhone 私有地址轮换**（`ios_mac_inherit`，默认开）：iOS 18「轮换」私有无线局域网地址后 MAC 会变 →
   新 MAC 的 DHCP 主机名如果和某个还在认证中的设备一样，自动把认证继承给新 MAC（沿用剩余有效期，老 MAC 删掉）；
   若新 MAC 的第一条请求是苹果/安卓的「有没有门户」探测，直接回 `Success` / `204` → 系统不弹认证页。
 - **免认证 MAC 的设备名称 / 备注**：`bypass_name` 列表每项 `mac=备注`；LuCI「免认证 MAC · 设备名称 / 备注」表格实时显示每个免认证 MAC 当前在 DHCP 租约 / ARP 里的设备名和 IP，旁边的备注框可改（留空保存 = 清掉备注），保存后只保留还在 `bypass_mac` 里的 MAC。用「选择设备加入免认证」弹窗新勾选的设备会自动把当前 DHCP 主机名记成备注。备注只用于后台辨认，不影响防火墙规则。
 - **iPhone 小贴士**：默认认证页底部有可折叠卡片「iPhone 老要重新认证？」，里面三步图文：设置 → 无线局域网 → 该网络 `(i)` → 私有无线局域网地址改成「固定」（或关闭）。
-- **认证页域名（portal_host）**：在「基本设置 → 认证页域名（可选）」填 `wifiauth.akkdiy.cn` 保存并应用后，认证页跳转地址从 `http://<lan_ip>:<portal_port>/cgi-bin/portal` 变成 `http://wifiauth.akkdiy.cn:<portal_port>/cgi-bin/portal`——Windows 地址栏、iPhone 门户标题都显示域名，不再显示路由器 IP。原理：未认证设备的 DNS 被私有 dnsmasq 劫持（所有域名都答路由器 IP）；已认证设备由 `wifiauth.sh` 在主 dnsmasq 配置里加一条 `address=/<域名>/<lan_ip>` 本地解析（`dhcp.@dnsmasq[0].address`，只加这一条，改动才 reload 主 dnsmasq 约 1 秒；换域名/清空/卸载会删掉）。
+- **认证页域名（固定 wifiauth.akkdiy.cn）**：「基本设置 → 认证页域名」只读显示 `wifiauth.akkdiy.cn`，没有输入框、不能修改（提交时强制写回该值；认证页 CGI 和 `wf_dns_sync` 只认 `WF_FIXED_PORTAL_HOST`，手动改 uci 也不生效）。认证页跳转地址是 `http://wifiauth.akkdiy.cn:<portal_port>/cgi-bin/portal`（勾选隐藏端口后是 `http://wifiauth.akkdiy.cn/`）——Windows 地址栏、iPhone 门户标题都显示域名，不再显示路由器 IP。原理：未认证设备的 DNS 被私有 dnsmasq 劫持（所有域名都答路由器 IP）；已认证设备由 `wifiauth.sh` 在主 dnsmasq 配置里加一条 `address=/wifiauth.akkdiy.cn/<lan_ip>` 本地解析（`dhcp.@dnsmasq[0].address`，只加这一条，改动才 reload 主 dnsmasq 约 1 秒；卸载会删掉）。
 - **隐藏端口号和路径（portal_port80）**：再勾选「隐藏端口号和路径（地址只显示 http://域名/）」后，认证页地址变成 `http://wifiauth.akkdiy.cn/`（不带 `:18080`，也不带 `/cgi-bin/portal`）。实现：① 未认证设备的 80 端口本来就被 nft 重定向到 `:portal_port`，URL 不变，认证页 uhttpd 的 `-E /cgi-bin/portal` 把根路径 `/` 交给 CGI，表单 `action="/"`；② 已认证设备 80 端口直达主 uhttpd，`/www/cgi-bin/portal` 转发脚本（`exec /usr/share/wifiauth/portal/cgi-bin/portal`，服务启动时缺失会自动补回）负责退出登录（链接仍是 `/cgi-bin/portal?action=logout`，退出后 302 回 `/`）和 LuCI 预览；③ 页面里的 `/img/...` 自动改成 `http://wifiauth.akkdiy.cn:18080/img/...`（浏览器直接向认证页 uhttpd 取图，地址栏始终不显示端口）。LuCI 的 80 端口监听不改。已认证设备直接打开 `http://wifiauth.akkdiy.cn/` 会进入 LuCI 后台（主 uhttpd 根路径是 LuCI），这是该方案的已知限制。
 - **随路由器备份**：`/lib/upgrade/keep.d/wifiauth` 列出插件后台数据 `/etc/config/wifiauth`（认证密码、账号、卡密、TOTP 密钥、免认证 MAC 与备注、认证页域名、隐藏端口开关、页面文字等全部配置），LuCI「系统 → 备份/升级 → 生成备份」/ `sysupgrade -b` 会一起打包，恢复备份 / 刷机保留配置后自动还原。认证页图片已取消自定义（随安装包提供），不再需要备份图片；已认证设备名单在 `/tmp` 属于临时状态，不备份。
-- 未认证设备访问任何 http 网址 / 路由器 LuCI / 系统联网探测地址，CGI 都会 302 跳转到 `http://<lan_ip 或 portal_host><:portal_port>/cgi-bin/portal`（开了 `portal_port80` 则跳到 `http://<host>/`；认证页本身不跳转，避免死循环）；退出登录或被「取消认证」后同样立刻恢复这种拦截。
+- 未认证设备访问任何 http 网址 / 路由器 LuCI / 系统联网探测地址，CGI 都会 302 跳转到 `http://wifiauth.akkdiy.cn<:portal_port>/cgi-bin/portal`（开了 `portal_port80` 则跳到 `http://wifiauth.akkdiy.cn/`；认证页本身不跳转，避免死循环）；退出登录或被「取消认证」后同样立刻恢复这种拦截（取消认证/退出登录立即删 nft auth 元素，下一个请求就 302 回认证页，HTTPS 立即被 RST）。
+- **免认证设备视同已认证**：`bypass_mac` 里的设备打开认证页显示「✅ 免认证设备，可以上网了」+「继续上网 →」（没有退出登录按钮），`?action=go` 直接 302 到 `redirect_url`，`?action=status` 返回 1。
+- **认证状态轮询（action=status）**：认证成功页每 3 秒（以及标签页重新可见/获得焦点时）请求同源 `/cgi-bin/portal?action=status`（返回 1=已认证/免认证，0=未认证，no-store）；管理员取消认证、退出登录、到期或移出免认证后，页面最多 3 秒自动刷新回认证页。
 - 保存时 `commit_handler` 会顺手清理旧版遗留的 uci 键（`backend`、`cloud_*`、`auth_mode`、`countdown_sec`、`phone_code`、`bypass_ip`、`allow_*`、`popup_*`，以及已取消自定义的 `avatar`、`logo`、`bg_image`、`carousel`、`clear_*`）。
 - 没做的：无流量超时（idle timeout）、微信连 WiFi / QQ / 微博 / 短信这类要第三方平台密钥的 OAuth 认证。
 

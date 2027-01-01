@@ -45,7 +45,10 @@ wf_lan_ip() {
 	ip -4 addr show dev "$1" 2>/dev/null | sed -n 's/^ *inet \([0-9.]*\)\/.*/\1/p' | head -n1
 }
 
-# ---- 认证页域名（uci portal_host，可选）----
+# ---- 认证页域名（固定为 wifiauth.akkdiy.cn，后台不可修改）----
+# 认证页域名锁定为下面这个值：后台界面只读显示、不提供修改；即使有人手动改 uci portal_host 也不生效
+# （本脚本的本地 DNS 记录、认证页 CGI 的地址生成都只认这个常量，想换域名改这一处即可）。
+WF_FIXED_PORTAL_HOST="wifiauth.akkdiy.cn"
 # 规范化域名：小写、去空白；必须是合法域名（含点、至少一个字母、每段不以 - 开头结尾）；不合法返回空
 wf_norm_host() {
 	local h
@@ -63,7 +66,7 @@ wf_norm_host() {
 #   这样认证通过后点「退出登录」或重新打开 http://<域名>:<端口>/ 也能解析到路由器（否则会解析到公网记录）。
 wf_dns_sync() {
 	local lan_ip="$1" host want prev cur changed=0
-	host="$(wf_norm_host "$(wf_uci portal_host)")"
+	host="$(wf_norm_host "$WF_FIXED_PORTAL_HOST")"
 	want=""
 	[ -n "$host" ] && [ -n "$lan_ip" ] && want="/$host/$lan_ip"
 	prev="$(wf_uci portal_dns_entry)"
@@ -165,11 +168,14 @@ wf_extra_ifaces() {
 	done
 }
 
-# IP → MAC（从邻居表拿；客户端刚连上来发过包，一定有）
+# IP → MAC（先查邻居表；邻居表查不到再退回 DHCP 租约，保证刚认证的请求第一时间能按 MAC 放行）
 wf_mac_by_ip() {
 	[ -n "$1" ] || return 1
-	ip neigh show 2>/dev/null | awk -v ip="$1" '
-		$1 == ip { for (i = 1; i <= NF; i++) if ($i == "lladdr") { print tolower($(i + 1)); exit } }'
+	local m
+	m="$(ip neigh show 2>/dev/null | awk -v ip="$1" '
+		$1 == ip { for (i = 1; i <= NF; i++) if ($i == "lladdr") { print tolower($(i + 1)); exit } }')"
+	[ -n "$m" ] || m="$(awk -v ip="$1" 'tolower($3) == tolower(ip) { print tolower($2); exit }' /tmp/dhcp.leases 2>/dev/null)"
+	[ -n "$m" ] && printf '%s' "$m"
 }
 
 # ---- 动态验证码（TOTP，RFC 6238：HMAC-SHA1 / 6 位 / 30 秒；兼容 Google Authenticator 等）----
@@ -343,7 +349,12 @@ wf_gen_nft() {
 		meta nfproto ipv4 iifname \"$x\" tcp dport 443 reject with tcp reset
 		iifname \"$x\" drop"
 	done
+	# 原子替换整个表：add table（不存在就建）+ delete table（存在就删）+ 重新定义 + 下面 wf_gen_nft_elements 追加的
+	# add element（免认证 / 快照恢复的已认证）。整份文件由一次 `nft -f` 在同一事务里生效 —— 重启/改配置期间旧规则
+	# 一直有效到新规则提交，不会出现「表被删了、新表还没建」的空窗（以前重启那 1~2 秒未认证设备能直接上网）。
 	cat > "$WF_TMP/rules.nft" <<EOF
+add table inet wifiauth
+delete table inet wifiauth
 table inet wifiauth {
 ${auth_set}
 ${ip_auth_set}
@@ -389,6 +400,43 @@ ${ip_auth_set}
 EOF
 }
 
+# 往 rules.nft 追加 add element：免认证 MAC（uci bypass_mac）+ restart 前快照的已认证设备（$WF_AUTH_CACHE）
+#   和表定义一起进同一个 nft -f 事务 → 原子生效；tmo=0（永久）时集合没有 timeout 标记，元素不能带 timeout。
+wf_gen_nft_elements() {
+	local tmo="$1" m mac secs extra
+	# 免认证：只认合法 MAC（br-lan 二层设备）；三层隧道客户端没有 MAC，只能认证后按 IP 放行
+	for m in $(wf_uci bypass_mac); do
+		mac="$(printf '%s' "$m" | tr 'A-F' 'a-f')"
+		case "$mac" in
+			[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f])
+				echo "add element inet wifiauth bypass { $mac }" >> "$WF_TMP/rules.nft" ;;
+		esac
+	done
+	[ -s "$WF_AUTH_CACHE" ] || return 0
+	# 快照格式：一行一个 —— "<mac> <秒>" 或 "ip <地址> <秒>"（秒=0 表示永久）
+	while read -r mac secs extra; do
+		[ -n "$mac" ] || continue
+		if [ "$mac" = "ip" ]; then
+			case "$secs" in ''|*[!0-9.]*) continue ;; esac
+			case "$extra" in ''|*[!0-9]*) extra=0 ;; esac
+			if [ "$tmo" != "0" ] && [ "$extra" -gt 0 ]; then
+				echo "add element inet wifiauth auth_ip { $secs timeout ${extra}s }" >> "$WF_TMP/rules.nft"
+			else
+				echo "add element inet wifiauth auth_ip { $secs }" >> "$WF_TMP/rules.nft"
+			fi
+			continue
+		fi
+		case "$mac" in *:*:*:*) ;; *) continue ;; esac
+		case "$secs" in ''|*[!0-9]*) secs=0 ;; esac
+		if [ "$tmo" != "0" ] && [ "$secs" -gt 0 ]; then
+			echo "add element inet wifiauth auth { $mac timeout ${secs}s }" >> "$WF_TMP/rules.nft"
+		else
+			echo "add element inet wifiauth auth { $mac }" >> "$WF_TMP/rules.nft"
+		fi
+	done < "$WF_AUTH_CACHE"
+	return 0
+}
+
 wf_add_auth() {
 	local mac="$1" ttl="${2:-}"
 	[ -n "$mac" ] || return 1
@@ -406,10 +454,18 @@ wf_del_auth() {
 	nft delete element inet wifiauth auth "{ $1 }" 2>/dev/null
 }
 
-# 是否已认证（在 auth 集合里）
+# 是否已认证（在 auth 集合里；按元素第一字段精确比，避免子串误判）
 wf_is_auth() {
 	[ -n "$1" ] || return 1
-	nft list set inet wifiauth auth 2>/dev/null | tr ',' '\n' | grep -qi -- "$1"
+	nft list set inet wifiauth auth 2>/dev/null | sed 's/.*elements = {//' | tr ',' '\n' \
+		| awk '{print tolower($1)}' | grep -qxF -- "$(printf '%s' "$1" | tr 'A-F' 'a-f')"
+}
+
+# 是否免认证设备（在 bypass 集合里；免认证设备等同已放行，认证页/继续上网/状态查询都按已通过处理）
+wf_is_bypass() {
+	[ -n "$1" ] || return 1
+	nft list set inet wifiauth bypass 2>/dev/null | sed 's/.*elements = {//' | tr ',' '\n' \
+		| awk '{print tolower($1)}' | grep -qxF -- "$(printf '%s' "$1" | tr 'A-F' 'a-f')"
 }
 
 # 重设某 MAC 的认证有效期（秒；0 = 永久）：先删再按新 timeout 加回去
@@ -485,6 +541,12 @@ wf_ip_by_mac() {
 	printf '%s' "$ip"
 }
 
+# 从 authdb 按第一字段精确删一条（key = mac 或 ip:<地址>；不用 grep 正则，避免 IP 里的点当通配符误删别的记录）
+wf_authdb_del() {
+	[ -n "$1" ] && [ -f "$WF_AUTHDB" ] || return 0
+	awk -F'|' -v k="$1" 'tolower($1) != tolower(k)' "$WF_AUTHDB" > "$WF_AUTHDB.tmp" 2>/dev/null && mv "$WF_AUTHDB.tmp" "$WF_AUTHDB" 2>/dev/null
+}
+
 # 记一条已认证设备信息（LuCI 的「已认证设备」列表用；同一个 MAC 只留最新一条）
 wf_auth_record() {
 	local mac="$1" ip="$2" method="$3" user="$4" ttl="$5"
@@ -496,18 +558,13 @@ wf_auth_record() {
 	if [ "$ttl" = "0" ]; then exp=0; else exp=$((now + ttl)); fi
 	[ -n "$ip" ] || ip="$(wf_ip_by_mac "$mac")"
 	hn="$(wf_lease_hostname "$mac")"
-	if [ -f "$WF_AUTHDB" ]; then
-		grep -vi "^$mac|" "$WF_AUTHDB" > "$WF_AUTHDB.tmp" 2>/dev/null
-		mv "$WF_AUTHDB.tmp" "$WF_AUTHDB" 2>/dev/null
-	fi
+	wf_authdb_del "$mac"
 	printf '%s|%s|%s|%s|%s|%s|%s\n' "$mac" "$ip" "$method" "$user" "$exp" "$hn" "$now" >> "$WF_AUTHDB"
 }
 
-# 从 authdb 删掉某 MAC 的记录（后台取消认证时用）
+# 从 authdb 删掉某 MAC / ip:<地址> 的记录（后台取消认证时用）
 wf_auth_forget() {
-	[ -n "$1" ] && [ -f "$WF_AUTHDB" ] || return 0
-	grep -vi "^$1|" "$WF_AUTHDB" > "$WF_AUTHDB.tmp" 2>/dev/null
-	mv "$WF_AUTHDB.tmp" "$WF_AUTHDB" 2>/dev/null
+	wf_authdb_del "$1"
 }
 
 # 改 authdb 里某 MAC 的过期时间戳（0 = 永久）
@@ -594,67 +651,55 @@ wf_snapshot_auth() {
 	} > "$WF_AUTH_CACHE.tmp" 2>/dev/null && mv "$WF_AUTH_CACHE.tmp" "$WF_AUTH_CACHE"
 }
 
-wf_restore_auth() {
-	[ -s "$WF_AUTH_CACHE" ] || return 0
-	local key secs extra ip
-	while read -r key secs extra; do
-		[ -n "$key" ] || continue
-		if [ "$key" = "ip" ]; then
-			# 三层（IP）认证：ip <地址> <秒>
-			ip="$secs"
-			secs="$extra"
-			case "$ip" in ''|*[!0-9.]*) continue ;; esac
-			case "$secs" in ''|*[!0-9]*) secs=0 ;; esac
-			if [ "$secs" -gt 0 ]; then
-				nft add element inet wifiauth auth_ip "{ $ip timeout ${secs}s }" 2>/dev/null
-			else
-				nft add element inet wifiauth auth_ip "{ $ip }" 2>/dev/null
-			fi
-			continue
-		fi
-		case "$key" in *:*:*:*) ;; *) continue ;; esac
-		case "$secs" in ''|*[!0-9]*) secs=0 ;; esac
-		if [ "$secs" -gt 0 ]; then
-			nft add element inet wifiauth auth "{ $key timeout ${secs}s }" 2>/dev/null
-		else
-			nft add element inet wifiauth auth "{ $key }" 2>/dev/null
-		fi
-	done < "$WF_AUTH_CACHE"
-	rm -f "$WF_AUTH_CACHE"
-}
-
-# 已认证还剩多少秒（永久认证返回空）
+# 已认证还剩多少（永久认证返回空；按元素第一字段精确匹配 MAC）
 wf_auth_remaining() {
 	[ -n "$1" ] || return 1
-	nft list set inet wifiauth auth 2>/dev/null | tr ',' '\n' \
-		| grep -i -- "$1" | sed -n 's/.*expires \([^}]*\).*/\1/p' | head -n1 | sed 's/[[:space:]]*$//'
+	nft list set inet wifiauth auth 2>/dev/null | sed 's/.*elements = {//' | tr ',' '\n' \
+		| awk -v m="$(printf '%s' "$1" | tr 'A-F' 'a-f')" 'tolower($1) == m' \
+		| sed -n 's/.*expires \([^}]*\).*/\1/p' | head -n1 | sed 's/[[:space:]]*$//'
 }
 
 # 按 pidfile 杀进程：先看 /proc/<pid>/cmdline 是不是我们要杀的那个，防止误杀
 wf_kill_pidfile() {
-	local f="$1" want="$2" pid
+	local f="$1" want="$2" pid i
 	[ -s "$f" ] || { rm -f "$f"; return 0; }
 	pid="$(cat "$f" 2>/dev/null)"
 	[ -n "$pid" ] || { rm -f "$f"; return 0; }
 	if [ -r "/proc/$pid/cmdline" ] && tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "$want"; then
 		kill "$pid" 2>/dev/null
-		sleep 1
-		kill -9 "$pid" 2>/dev/null
+		# 等它自己退出：OpenWrt 的 busybox sleep 不支持小数（sleep 0.1 会报 invalid number），
+		# 这里用短忙等轮询（最多约 800 次 ≈ 30ms，uhttpd/dnsmasq 收到 SIGTERM 通常几毫秒内就退出），
+		# 还活着就 kill -9 再短等一下 —— 比固定 sleep 1 快得多，重启/保存配置几乎无感
+		i=0
+		while [ "$i" -lt 800 ] && [ -d "/proc/$pid" ]; do i=$((i + 1)); done
+		if [ -d "/proc/$pid" ]; then
+			kill -9 "$pid" 2>/dev/null
+			i=0
+			while [ "$i" -lt 300 ] && [ -d "/proc/$pid" ]; do i=$((i + 1)); done
+		fi
 	fi
 	rm -f "$f"
 }
 
-# 清掉自己的所有东西（nft 表 + 两个进程 + 临时文件）
-wf_cleanup() {
-	nft delete table inet wifiauth 2>/dev/null
+# 只停自己的进程 + 清临时文件，不动 nft 表（start/restart 用：新规则整批原子替换，旧规则生效到新规则提交为止）
+wf_cleanup_procs() {
 	wf_kill_pidfile "$WF_PID_UHTTPD" uhttpd
 	wf_kill_pidfile "$WF_PID_DNS" dnsmasq
 	rm -f "$WF_TMP/rules.nft" "$WF_TMP/dnsmasq.conf" "$WF_TMP/state"
 }
 
+# 清掉自己的所有东西（nft 表 + 两个进程 + 临时文件；stop / 停用 / 卸载时用）
+wf_cleanup() {
+	nft delete table inet wifiauth 2>/dev/null
+	wf_cleanup_procs
+}
+
 # ---- start / stop ----
 wf_start() {
 	if [ "$(wf_uci enabled)" != "1" ]; then
+		# 停用状态：如果还有残留实例（比如刚在 LuCI 关掉「启用」后保存），把它们清干净
+		if nft list table inet wifiauth >/dev/null 2>&1 || [ -s "$WF_PID_UHTTPD" ] || [ -s "$WF_PID_DNS" ]; then wf_cleanup; fi
+		rm -f "$WF_AUTH_CACHE"
 		echo "wifiauth: 未启用（/etc/config/wifiauth 里 enabled=0）"
 		return 0
 	fi
@@ -668,7 +713,7 @@ wf_start() {
 	extra="$(wf_extra_ifaces "$iface" | tr '\n' ' ' | sed 's/^ *//; s/ *$//')"
 
 	mkdir -p "$WF_TMP"
-	wf_cleanup   # 幂等：先把旧实例清掉
+	wf_cleanup_procs   # 只停旧进程；nft 表留到下面原子替换（重启期间未认证流量不会短暂放行）
 	wf_totp_ensure >/dev/null 2>&1 || wf_log "WARN: totp secret generate failed"
 
 	# 端口占用检查（8080 这种常用端口可能被别的程序占了 → uhttpd 起不来）
@@ -694,23 +739,18 @@ wf_start() {
 		return 1
 	fi
 
-	# 0) 认证页域名解析：portal_host 填了 → 主 dnsmasq 加本地 A 记录（已认证设备也能解析）；没填/清空 → 删掉旧记录
+	# 0) 认证页域名解析（域名固定为 WF_FIXED_PORTAL_HOST）：主 dnsmasq 加本地 A 记录（已认证设备也能解析）
 	wf_dns_sync "$lan_ip"
 
 	# 0.5) 隐藏端口号：确保主 uhttpd 80 端口的 /cgi-bin/portal 转发脚本存在（portal_port80=1 时）
 	wf_port80_sync
 
-	# 1) nft 表（自己的表，不动 fw4）
+	# 1) nft 表（自己的表，不动 fw4）：表定义 + 免认证 MAC + restart 快照恢复的已认证设备写进同一份文件，
+	#    一次 `nft -f` 原子生效 —— 重启/保存配置期间旧规则一直有效到新规则提交，没有空窗
 	wf_gen_nft "$iface" "$dns_port" "$portal_port" "$tmo" "$extra" "$lan_ip"
+	wf_gen_nft_elements "$tmo"
 	nft -f "$WF_TMP/rules.nft" || { wf_log "ERROR: nft load failed"; echo "wifiauth: nft 规则加载失败"; return 1; }
-
-	# 2) 免认证：只认 MAC（br-lan 二层设备）；三层隧道客户端没有 MAC，只能认证后按 IP 放行
-	for m in $(wf_uci bypass_mac); do
-		nft add element inet wifiauth bypass "{ $m }" 2>/dev/null
-	done
-
-	# 2.5) 恢复 restart 前快照下来的已认证设备（改配置 / 上传图片不会把在线设备踢下线）
-	wf_restore_auth
+	rm -f "$WF_AUTH_CACHE"
 
 	# 3) 劫持用 dnsmasq（只监听 lan_ip:dns_port，所有域名都答 lan_ip）
 	#    local=/#/：其他查询类型（尤其是 AAAA）回 NODATA，不能回 REFUSED —— dnsmasq 2.91 在 no-resolv 下对 AAAA
@@ -774,7 +814,7 @@ case "$0" in
 		case "$1" in
 			start)   wf_start ;;
 			stop)    wf_stop; rm -f "$WF_AUTH_CACHE" ;;
-			restart|reload) wf_snapshot_auth; wf_stop; wf_start ;;
+			restart|reload) wf_snapshot_auth; wf_start ;;
 			status)  wf_status ;;
 			totp)     wf_totp_ensure >/dev/null 2>&1; wf_totp_uri; echo ;;
 			totp-new) wf_totp_gen >/dev/null 2>&1 || { echo "wifiauth: 生成动态验证码密钥失败" >&2; exit 1; }; wf_totp_uri; echo ;;

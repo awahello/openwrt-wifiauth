@@ -128,31 +128,19 @@ local function lan_ip()
 	return (out or ""):gsub("%s+", "")
 end
 
--- 规范化认证页域名（portal_host）：小写、去空白；必须是合法域名（带点、至少一个字母、每段不以 - 开头结尾）；不合法返回空
-local function clean_host(s)
-	s = tostring(s or ""):lower():gsub("%s", "")
-	if #s == 0 or #s > 253 then return "" end
-	if s:find("..", 1, true) or not s:find("%.") or not s:find("[a-z]") then return "" end
-	if not s:match("^[a-z0-9%.%-]+$") then return "" end
-	for lbl in s:gmatch("[^%.]+") do
-		if lbl:sub(1, 1) == "-" or lbl:sub(-1) == "-" then return "" end
-	end
-	return s
-end
+-- 认证页域名（固定值，后台只读不可改）：与 wifiauth.sh 的 WF_FIXED_PORTAL_HOST 保持一致
+--   后台界面只显示、不提供输入框；提交表单时也强制写回这个值，防止旧配置或手动改 uci 后跑偏
+local FIXED_PORTAL_HOST = "wifiauth.akkdiy.cn"
 
 -- 是否隐藏端口号（uci portal_port80=1）：认证页对外地址改用 80 端口（http://<域名或IP>/cgi-bin/portal，不带 :18080）
 local function port80_on()
 	return uci_get("portal_port80") == "1"
 end
 
--- 认证页对外地址（预览链接 / 认证页里的绝对地址）：配了 portal_host 用域名，否则 LAN IP；
+-- 认证页对外地址（预览链接 / 认证页里的绝对地址）：域名固定用 FIXED_PORTAL_HOST（wifiauth.akkdiy.cn）；
 -- portal_port80=1 时不带端口（走 80），否则带 :portal_port
 local function portal_base()
-	local host = clean_host(uci_get("portal_host"))
-	if host == "" then
-		host = lan_ip()
-		if host == "" then host = "192.168.1.1" end
-	end
+	local host = FIXED_PORTAL_HOST
 	if port80_on() then return "http://" .. host end
 	local port = uci_get("portal_port")
 	if port == "" then port = "18080" end
@@ -164,12 +152,7 @@ end
 local function portal_asset_base()
 	local port = uci_get("portal_port")
 	if port == "" then port = "18080" end
-	local host = clean_host(uci_get("portal_host"))
-	if host == "" then
-		host = lan_ip()
-		if host == "" then host = "192.168.1.1" end
-	end
-	return "http://" .. host .. ":" .. port
+	return "http://" .. FIXED_PORTAL_HOST .. ":" .. port
 end
 
 -- ============================================================================
@@ -397,19 +380,21 @@ o.default = "18080"
 o.datatype = "port"
 o.rmempty = false
 
--- 认证页域名（可选）：填了之后未认证跳转、退出登录、认证页预览都用 http://<域名>:<port>，地址栏不再显示路由器 IP
---   wifiauth.sh 启动时会在主 dnsmasq 加一条本地 A 记录 <域名> → <lan_ip>（已认证设备也能解析、能退出登录）；清空/卸载时删掉
-o = s:option(Value, "portal_host", translate("认证页域名（可选）"),
-	translate("例如 wifiauth.akkdiy.cn（只填域名，不要带 http:// 和端口；留空 = 用路由器 IP）。填了以后：未认证跳转、退出登录、认证页预览都显示 http://域名:端口，地址栏不再出现路由器 IP；路由器会自动把该域名解析到本机（已认证设备也能打开）。想连端口号也不显示，请再勾选下面的「隐藏端口号和路径」。"))
-o.placeholder = "wifiauth.example.com"
-o.rmempty = true
+-- 认证页域名：固定为 FIXED_PORTAL_HOST（wifiauth.akkdiy.cn），后台只读显示、不能修改
+--   wifiauth.sh 启动时会在主 dnsmasq 加一条本地 A 记录 wifiauth.akkdiy.cn → <lan_ip>（已认证设备也能解析、能退出登录）；卸载时删掉
+o = s:option(DummyValue, "portal_host", translate("认证页域名"))
+o.rawhtml = true
+o.value = function()
+	return '<span style="font-weight:600">' .. attr(FIXED_PORTAL_HOST) .. '</span>'
+		.. ' <span class="wf-dim">（固定域名，不可修改；未认证跳转、退出登录、认证页预览都用它，路由器自动把它解析到本机）</span>'
+end
 
--- 隐藏端口号（可选）：认证页对外地址改用 80 端口 + 根路径 http://<域名或IP>/
+-- 隐藏端口号（可选）：认证页对外地址改用 80 端口 + 根路径 http://<域名>/
 --   未认证设备：nft 把 80 端口重定向到 portal_port（URL 不变）；认证页 uhttpd 把 / 交给 CGI（-E /cgi-bin/portal）
 --   已认证设备：主 uhttpd 的 /www/cgi-bin/portal 转发脚本给认证页 CGI（退出登录 / 预览用）；不改 LuCI 的 80 端口
 --   页面里表单 action 用 /，/img/... 自动走 :portal_port（地址栏始终不显示端口和路径）
 o = s:option(Flag, "portal_port80", translate("隐藏端口号和路径（地址只显示 http://域名/）"),
-	translate("勾选后认证页地址变成 http://<域名或 IP>/（不带 :端口号，也不带 /cgi-bin/portal）；页面里的图片自动从认证页端口取，地址栏始终不显示端口和路径。不改动 LuCI 管理端口。建议同时填上面的「认证页域名」，否则地址栏显示的是路由器 IP（只是不带端口和路径）。注意：已认证设备直接打开 http://<域名或 IP>/ 会进入 LuCI 后台（主 uhttpd 根路径是 LuCI）；退出登录按钮仍可用，退出后自动回到 http://<域名或 IP>/。"))
+	translate("勾选后认证页地址变成 http://wifiauth.akkdiy.cn/（不带 :端口号，也不带 /cgi-bin/portal）；页面里的图片自动从认证页端口取，地址栏始终不显示端口和路径。不改动 LuCI 管理端口。注意：已认证设备直接打开 http://wifiauth.akkdiy.cn/ 会进入 LuCI 后台（主 uhttpd 根路径是 LuCI）；退出登录按钮仍可用，退出后自动回到 http://wifiauth.akkdiy.cn/。"))
 o.default = "0"
 o.rmempty = true
 
@@ -620,16 +605,10 @@ m.commit_handler = function(self, state)
 		uci:set("wifiauth", "main", "auth_methods", "none")
 	end
 
-	-- ⓪.4 认证页域名（可选）：只接受合法域名（小写、带点、不含协议/端口/路径）；留空 = 用路由器 IP（删字段）
-	--      写入/改动后 self.changed 为真 → 后面的 need_restart 会重启服务，wifiauth.sh 启动时同步主 dnsmasq 的本地解析
-	local ph_raw = luci.http.formvalue("cbid.wifiauth.main.portal_host")
-	if ph_raw ~= nil then
-		local ph = clean_host(type(ph_raw) == "table" and ph_raw[1] or ph_raw)
-		if ph ~= "" then
-			uci:set("wifiauth", "main", "portal_host", ph)
-		else
-			pcall(function() uci:delete("wifiauth", "main", "portal_host") end)
-		end
+	-- ⓪.4 认证页域名：锁定为 FIXED_PORTAL_HOST（wifiauth.akkdiy.cn），后台只读不可改
+	--      不管表单提交什么都强制写回固定域名（旧配置/手动改过 uci 的也一并纠正）；改了会触发重启同步 DNS 记录
+	if uci_get("portal_host") ~= FIXED_PORTAL_HOST then
+		uci:set("wifiauth", "main", "portal_host", FIXED_PORTAL_HOST)
 	end
 
 	-- ⓪.5 头像 / LOGO / 轮播图 / 背景图已取消自定义：清掉旧配置里遗留的字段

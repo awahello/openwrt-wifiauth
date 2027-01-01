@@ -45,19 +45,17 @@ contact="$(wf_uci page_contact)"
 #   「退出登录」必须用绝对地址 —— 认证通过后 DNS 劫持和 80 端口劫持都失效了，
 #   页面里写相对路径 /cgi-bin/portal?action=logout 会被浏览器解析成原网站（如 http://example.com/cgi-bin/...），
 #   请求直接打到真实网站，退不了认证。用绝对地址直连本插件 uhttpd（认证后已放行，能到）。
-#   portal_host（uci，可选，如 wifiauth.akkdiy.cn）：填了就用域名代替 IP 显示（未认证跳转 / 退出登录 / 跳转兜底页都用它）；
+#   portal_host：固定为 wifiauth.akkdiy.cn（WF_FIXED_PORTAL_HOST，后台只读不可改），未认证跳转 / 退出登录 / 跳转兜底页都用它；
 #   未认证设备的 DNS 被本插件私有 dnsmasq 劫持 → 域名解析到 lan_ip；已认证设备靠 wifiauth.sh 在主 dnsmasq 加的本地 A 记录解析。
 portal_port="$(wf_uci portal_port)"; [ -n "$portal_port" ] || portal_port=18080
 case "$portal_port" in *[!0-9]*) portal_port=18080 ;; esac
 lan_iface_cfg="$(wf_uci lan_iface)"; [ -n "$lan_iface_cfg" ] || lan_iface_cfg=br-lan
 lan_ip="$(wf_lan_ip "$lan_iface_cfg")"
-# 认证页域名：只接受合法域名（小写、带点、至少一个字母；不合法当没填）
-portal_host="$(wf_uci portal_host | tr 'A-Z' 'a-z' | tr -d ' \t\r\n')"
-if [ -n "$portal_host" ]; then
-	if [ "${#portal_host}" -gt 253 ] || ! printf '%s' "$portal_host" | grep -qE '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'; then
-		portal_host=""
-	fi
-	case "$portal_host" in *[a-z]*) ;; *) portal_host="" ;; esac
+# 认证页域名：固定为 WF_FIXED_PORTAL_HOST（wifiauth.akkdiy.cn，定义在 wifiauth.sh 顶部），
+# 后台不提供修改、也不读 uci portal_host（锁定域名，防止被改成别的地址导致跳转失败）
+portal_host="$WF_FIXED_PORTAL_HOST"
+if [ -z "$portal_host" ]; then
+	portal_host="wifiauth.akkdiy.cn"
 fi
 # portal_port80（uci，1 = 隐藏端口号和路径）：
 #   认证页对外地址用 80 端口 + 根路径 → http://<域名或IP>/（地址栏既不显示 :18080，也不显示 /cgi-bin/portal）
@@ -105,6 +103,8 @@ html_text() {
 safe_url() {
 	case "$1" in
 		http://*|https://*|/*)
+			# 拒绝 //evil.com 这种协议相对地址（否则 Location: //evil.com 会跳到外站）
+			case "$1" in //*) printf ''; return 0 ;; esac
 			printf '%s' "$1" | awk '{gsub(/[ \t\r\n"<>()\\]/, ""); gsub("\047", ""); printf "%s", $0}' ;;
 		*) printf '' ;;
 	esac
@@ -126,7 +126,13 @@ urldecode() {
 # 有 MAC：br-lan 进来的设备 → 写 auth 集合（ether_addr）
 # 没 MAC：wg0 / tailscale0 这类三层隧道进来的设备 → 写 auth_ip 集合（ipv4_addr）
 wf_client_authed() {
-	if [ -n "$mac" ]; then wf_is_auth "$mac"; else [ -n "$ip" ] && wf_is_auth_ip "$ip"; fi
+	# 免认证 MAC 等同已认证（页面显示已放行 / 继续上网可用 / 状态查询返回 1）
+	if [ -n "$mac" ]; then wf_is_auth "$mac" || wf_is_bypass "$mac"; else [ -n "$ip" ] && wf_is_auth_ip "$ip"; fi
+}
+wf_client_bypass() {
+	# 免认证设备（bypass 集合）：页面显示「免认证设备，可以上网了」，不显示退出登录按钮
+	[ -n "$mac" ] || return 1
+	wf_is_bypass "$mac"
 }
 wf_client_pass() {
 	local ttl2="$1" method="$2" user="$3"
@@ -144,6 +150,16 @@ wf_client_remaining() {
 
 # 原始请求 URL（带 query；404 走 error handler 进来时 QUERY_STRING 会丢）
 uri="${REQUEST_URI:-}"
+
+# ---- 认证状态查询（action=status）：已认证页上的脚本定时问一下；管理员取消认证 / 到期 / 移出免认证后自动刷回认证页 ----
+case "$QUERY_STRING" in
+	*action=status*)
+		if wf_client_authed; then st_body="1"; else st_body="0"; fi
+		printf 'Content-Type: text/plain; charset=utf-8\r\n'
+		printf 'Cache-Control: no-store, no-cache, must-revalidate\r\n'
+		printf 'Pragma: no-cache\r\n\r\n%s\n' "$st_body"
+		exit 0 ;;
+esac
 
 # ---- 退出登录：/cgi-bin/portal?action=logout ----
 case "$QUERY_STRING" in
@@ -281,7 +297,8 @@ if [ "$authed" != "1" ] && [ -n "$mac" ] && [ "$REQUEST_METHOD" != "POST" ]; the
 fi
 # 刚继承认证的这台设备发来的是系统「有没有门户」探测（苹果 / 安卓）→ 直接回「无门户」应答，系统就不弹认证页了
 if [ "$inherited" = "1" ]; then
-	host_l="$(printf '%s' "${HTTP_HOST:-}" | tr 'A-Z' 'a-z')"
+	host_l="$(printf '%s' "${HTTP_HOST:-}" | tr 'A-Z' 'a-z' | tr -d ' \t\r\n')"
+	host_l="${host_l%%:*}"
 	case "$host_l" in
 		captive.apple.com|*.apple.com)
 			case "$uri" in
@@ -312,7 +329,7 @@ elif [ "$req_path" = "$portal_path" ]; then
 	if [ "$portal_path" != "/" ]; then
 		is_portal_req=1
 	else
-		# 隐藏路径模式：Host 必须是认证页域名（没填 portal_host 时是 lan_ip），或者是本机回环；空 Host（HTTP/1.0）也放行避免死循环
+		# 隐藏路径模式：Host 必须是认证页域名（wifiauth.akkdiy.cn）或者是本机回环；空 Host（HTTP/1.0）也放行避免死循环
 		case "$req_host" in
 			""|"$pub_host"|127.0.0.1|localhost) is_portal_req=1 ;;
 		esac
@@ -385,15 +402,21 @@ msg_html=""
 remtxt=""
 authed_html=""
 if [ "$authed" = "1" ]; then
-	rem="$(wf_client_remaining | sed 's/[0-9][0-9]*ms$//')"
-	if [ -n "$rem" ]; then remtxt="有效期还剩 ${rem}"; else remtxt="长期有效"; fi
 	# 继续上网按钮：走同源 action=go，由本 CGI 302 到 redirect_url（避免认证前 DNS 劫持缓存导致点开打不开，见上面 action=go 说明）
 	go_href_s="$(safe_url "$go_href")"
 	[ -n "$go_href_s" ] || go_href_s="#"
-	# 退出登录链接：优先绝对地址（认证后相对地址会被解析到原网站，打不到本认证页）；拿不到 lan_ip 时退回相对地址
-	logout_href="${portal_base}/cgi-bin/portal?action=logout"
-	[ -n "$portal_base" ] || logout_href="/cgi-bin/portal?action=logout"
-	authed_html="<div class=\"authed\"><div class=\"ok\">✅ 已认证，可以上网了（${remtxt}）</div><a class=\"go\" href=\"${go_href_s}\">继续上网 →</a><div><a class=\"logout\" href=\"${logout_href}\">退出登录</a></div></div>"
+	if wf_client_bypass; then
+		# 免认证设备：不需要认证、本来就能上网，页面显示「免认证设备」（没有退出登录按钮）
+		remtxt="免认证设备"
+		authed_html="<div class=\"authed\"><div class=\"ok\">✅ 免认证设备，可以上网了</div><a class=\"go\" href=\"${go_href_s}\">继续上网 →</a></div>"
+	else
+		rem="$(wf_client_remaining | sed 's/[0-9][0-9]*ms$//')"
+		if [ -n "$rem" ]; then remtxt="有效期还剩 ${rem}"; else remtxt="长期有效"; fi
+		# 退出登录链接：优先绝对地址（认证后相对地址会被解析到原网站，打不到本认证页）；拿不到 lan_ip 时退回相对地址
+		logout_href="${portal_base}/cgi-bin/portal?action=logout"
+		[ -n "$portal_base" ] || logout_href="/cgi-bin/portal?action=logout"
+		authed_html="<div class=\"authed\"><div class=\"ok\">✅ 已认证，可以上网了（${remtxt}）</div><a class=\"go\" href=\"${go_href_s}\">继续上网 →</a><div><a class=\"logout\" href=\"${logout_href}\">退出登录</a></div></div>"
+	fi
 fi
 
 # ---- 外观：固定使用内置带版权与官网的水印图片（已取消自定义头像 / LOGO / 轮播图 / 背景图）----
