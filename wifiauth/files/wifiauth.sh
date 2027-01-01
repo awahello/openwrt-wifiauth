@@ -724,6 +724,8 @@ listen-address=$lan_ip
 port=$dns_port
 address=/#/$lan_ip
 local=/#/
+# TTL=0：劫持应答不让设备缓存（认证通过后立刻按正常 DNS 重新解析；配合认证页「继续上网」走 action=go 同源跳转）
+local-ttl=0
 cache-size=0
 log-facility=/dev/null
 EOF

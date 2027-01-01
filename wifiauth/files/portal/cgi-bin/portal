@@ -338,6 +338,44 @@ if [ "$authed" != "1" ] && [ -n "$portal_url" ] && [ "$is_portal_req" != "1" ]; 
 	esac
 fi
 
+# ---- 继续上网（http://<认证页>/cgi-bin/portal?action=go）：认证成功页「继续上网 →」按钮先走这里，再 302 到「认证成功后跳转至」----
+#   为什么不让按钮直接指向外部网址：未认证时设备的所有 DNS 都被私有 dnsmasq 劫持成路由器 IP（TTL=0，但浏览器 / 系统
+#   仍可能预解析或缓存过该网址 → 连到 10.0.0.109:443，证书不对，点了打不开，看着像「还没恢复网络」）。
+#   改成同源按钮后，认证前页面里根本不出现外部域名；点击时设备已经认证，本页 302 让浏览器按已认证网络重新解析域名 → 立即恢复上网。
+#   未认证（链接被转发 / 认证已过期）→ 302 回认证页；跳转目标经 safe_url 过滤（只允许 http/https/站内路径），防注入。
+go_href="$redir"
+[ -n "$portal_base" ] && go_href="${portal_base}/cgi-bin/portal?action=go"
+case "$QUERY_STRING" in
+	*action=go*)
+		if [ "$authed" = "1" ]; then
+			redir_s="$(safe_url "$redir")"
+			[ -n "$redir_s" ] || redir_s="/"
+			printf 'Status: 302 Found\r\n'
+			printf 'Location: %s\r\n' "$redir_s"
+			printf 'Cache-Control: no-store, no-cache, must-revalidate\r\n'
+			printf 'Pragma: no-cache\r\n'
+			printf 'Content-Type: text/html; charset=utf-8\r\n\r\n'
+			printf '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+			printf '<meta name="viewport" content="width=device-width,initial-scale=1">'
+			printf '<meta http-equiv="refresh" content="0;url=%s">' "$redir_s"
+			printf '<title>正在打开</title></head><body style="font-family:sans-serif;padding:24px;text-align:center">'
+			printf '<p>已认证，正在打开…</p><p><a href="%s">继续上网 →</a></p></body></html>' "$redir_s"
+		elif [ -n "$portal_url" ]; then
+			printf 'Status: 302 Found\r\n'
+			printf 'Location: %s\r\n' "$portal_url"
+			printf 'Cache-Control: no-store, no-cache, must-revalidate\r\n'
+			printf 'Pragma: no-cache\r\n'
+			printf 'Content-Type: text/html; charset=utf-8\r\n\r\n'
+			printf '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+			printf '<meta http-equiv="refresh" content="0;url=%s"><title>WiFi 认证</title></head>' "$portal_url"
+			printf '<body style="font-family:sans-serif;padding:24px;text-align:center"><p><a href="%s">请先完成 WiFi 认证</a></p></body></html>' "$portal_url"
+		else
+			msg="请先完成 WiFi 认证"
+			msgcls="err"
+		fi
+		exit 0 ;;
+esac
+
 # ============================================================================
 # 拼页面片段
 # ============================================================================
@@ -349,12 +387,13 @@ authed_html=""
 if [ "$authed" = "1" ]; then
 	rem="$(wf_client_remaining | sed 's/[0-9][0-9]*ms$//')"
 	if [ -n "$rem" ]; then remtxt="有效期还剩 ${rem}"; else remtxt="长期有效"; fi
-	redir_s="$(safe_url "$redir")"
-	[ -n "$redir_s" ] || redir_s="#"
+	# 继续上网按钮：走同源 action=go，由本 CGI 302 到 redirect_url（避免认证前 DNS 劫持缓存导致点开打不开，见上面 action=go 说明）
+	go_href_s="$(safe_url "$go_href")"
+	[ -n "$go_href_s" ] || go_href_s="#"
 	# 退出登录链接：优先绝对地址（认证后相对地址会被解析到原网站，打不到本认证页）；拿不到 lan_ip 时退回相对地址
 	logout_href="${portal_base}/cgi-bin/portal?action=logout"
 	[ -n "$portal_base" ] || logout_href="/cgi-bin/portal?action=logout"
-	authed_html="<div class=\"authed\"><div class=\"ok\">✅ 已认证，可以上网了（${remtxt}）</div><a class=\"go\" href=\"${redir_s}\">继续上网 →</a><div><a class=\"logout\" href=\"${logout_href}\">退出登录</a></div></div>"
+	authed_html="<div class=\"authed\"><div class=\"ok\">✅ 已认证，可以上网了（${remtxt}）</div><a class=\"go\" href=\"${go_href_s}\">继续上网 →</a><div><a class=\"logout\" href=\"${logout_href}\">退出登录</a></div></div>"
 fi
 
 # ---- 外观：固定使用内置带版权与官网的水印图片（已取消自定义头像 / LOGO / 轮播图 / 背景图）----
