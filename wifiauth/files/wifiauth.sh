@@ -432,25 +432,18 @@ wf_totp_verify() {
 wf_gen_nft() {
 	local iface="$1" dns_port="$2" portal_port="$3" tmo="$4" extra="$5" lan_ip="$6"
 	local auth_set ip_auth_set x pre_l3 fwd_l3 early_l3
-	if [ "$tmo" = "0" ]; then
-		auth_set='	set auth {
-		type ether_addr
-	}'
-		ip_auth_set='	set auth_ip {
-		type ipv4_addr
-	}'
-	else
-		auth_set="	set auth {
+	# auth / auth_ip 集合：只开 flags timeout（允许元素按元素单独设超时），**不写集合级默认 timeout**。
+	#   为什么：写了默认 timeout 后，ttl=0（永久）的元素 `add element { mac }` 不带 timeout 会继承默认值 → 变成会过期
+	#   （例如「0 = 永久」的账号 / LuCI 设过期为 0 实际只放行 session_timeout）。不写默认值：带 timeout 的元素按时过期，
+	#   不带 timeout 的元素 = 永久。所有写入路径（wf_add_auth / wf_set_auth_ttl / 快照恢复）都显式处理 ttl=0。
+	auth_set='	set auth {
 		type ether_addr
 		flags timeout
-		timeout ${tmo}s
-	}"
-		ip_auth_set="	set auth_ip {
+	}'
+	ip_auth_set='	set auth_ip {
 		type ipv4_addr
 		flags timeout
-		timeout ${tmo}s
-	}"
-	fi
+	}'
 	# 三层接口的规则（每个接口一段，追加到 br-lan 那组规则后面）
 	#   DNS 用 dnat 到 $lan_ip:$dns_port（不能用 redirect：redirect 会把目的地址改成「进来那个接口的地址」
 	#   —— wg0 的地址在隧道网段里（如 192.168.10.1），而认证用的 dnsmasq 只监听 lan_ip:15353 → 会 Connection refused）
@@ -530,7 +523,8 @@ EOF
 }
 
 # 往 rules.nft 追加 add element：免认证 MAC（uci bypass_mac）+ restart 前快照的已认证设备（$WF_AUTH_CACHE）
-#   和表定义一起进同一个 nft -f 事务 → 原子生效；tmo=0（永久）时集合没有 timeout 标记，元素不能带 timeout。
+#   和表定义一起进同一个 nft -f 事务 → 原子生效；集合只有 flags timeout（没有默认 timeout）：
+#   快照里有时长的元素带 timeout，永久设备（秒=0）不带 timeout → 永不过期。
 wf_gen_nft_elements() {
 	local tmo="$1" m mac secs extra
 	# 免认证：只认合法 MAC（br-lan 二层设备）；三层隧道客户端没有 MAC，只能认证后按 IP 放行

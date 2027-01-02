@@ -4,7 +4,12 @@
 #   干三件事：显示认证页 / 校验认证（密码·账号·卡密·动态验证码…）/ 调 wf_add_auth（或三层 wf_add_auth_ip）放行
 #   uhttpd 的 -E /cgi-bin/portal 会把所有 404/403 的请求都丢到这里；
 #   未认证客户端访问任何非认证页的 HTTP 地址都会 302 跳到认证页（见下方「未认证跳转」块）。
-#   用户认证（userpass）单独有效期：uci userpass_timeout，默认 86400 秒（24 小时）。
+#   各认证方式的认证有效期（秒；uci 没写/非法时用括号里的默认值；0 = 永久）：
+#     密码认证 password → pass_timeout（默认 15552000 = 180 天）
+#     用户认证 userpass → 账号行第 3 段「:有效期」优先（30d/12h/30m/秒数/0），没写用 userpass_timeout（默认 86400 = 1 天）
+#     动态验证码 totp → totp_timeout（默认 43200 = 0.5 天 = 12 小时）
+#     试用认证 trial → trial_timeout（默认 300 = 5 分钟）
+#     上网码 voucher → 卡密条目 "上网码:天数" 里的天数（LuCI 生成 1/3/7 天；老条目没写天数按 1 天）
 #
 #   全部本地认证（纯本地，不需要任何云端 / 外部服务器）：
 #     · 默认页：/usr/share/wifiauth/portal/portal.html（
@@ -50,7 +55,31 @@ if [ "$lan_only" = "1" ] && ! wf_ip_via_lan "$ip"; then unmanaged=1; fi
 # 客户端身份：有 MAC（br-lan 二层设备）→ 用 MAC；没有 MAC（wg0 / tailscale0 这类三层隧道客户端）→ 用 ip:<IP>
 ckey="$mac"
 [ -n "$ckey" ] || ckey="ip:$ip"
-ttl="$(wf_uci session_timeout)"; [ -n "$ttl" ] || ttl=3600
+ttl="$(wf_uci session_timeout)"; [ -n "$ttl" ] || ttl=3600   # 兜底默认（各认证方式下面都会按自己的 uci 覆盖）
+# 读一个有效期配置：空 / 非纯数字 → 用默认值 def（秒；0 = 永久）
+wf_ttl_or() {
+	case "$1" in ''|*[!0-9]*) printf '%s' "$2" ;; *) printf '%s' "$1" ;; esac
+}
+# 解析有效期写法（用户账号行第 3 段）→ 秒数：30d 天 / 12h 小时 / 30m 分钟 / 纯数字 = 秒 / 0 = 永久
+# 不合法（空、含别的字符、超过 9 位数字）返回非 0（调用方把整段当密码，兼容密码里带冒号的老写法）
+wf_parse_dur() {
+	local d="$1" n u=""
+	case "$d" in ''|*[!0-9dhm]*) return 1 ;; esac
+	case "$d" in
+		*d) n="${d%d}"; u=d ;;
+		*h) n="${d%h}"; u=h ;;
+		*m) n="${d%m}"; u=m ;;
+		*) n="$d" ;;
+	esac
+	case "$n" in ''|*[!0-9]*|[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*) return 1 ;; esac
+	case "$u" in
+		d) printf '%s' $((n * 86400)) ;;
+		h) printf '%s' $((n * 3600)) ;;
+		m) printf '%s' $((n * 60)) ;;
+		*) printf '%s' "$n" ;;
+	esac
+	return 0
+}
 # 认证成功后跳转地址：固定为 WF_FIXED_REDIRECT_URL（https://www.akkdiy.cn，定义在 wifiauth.sh 顶部），
 # 后台不提供修改、也不读 uci redirect_url（锁定跳转地址，防止被改成别的网站）
 redir="$WF_FIXED_REDIRECT_URL"
@@ -225,20 +254,37 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 			cfg="$(wf_uci password)"
 			# 固定密码没设/留空时用默认密码 admin（与 wifiauth.config 默认值一致；空输入仍不放行）
 			[ -n "$cfg" ] || cfg="admin"
-			if [ -n "$pass" ] && [ "$pass" = "$cfg" ]; then ok=1; fi
+			if [ -n "$pass" ] && [ "$pass" = "$cfg" ]; then
+				ok=1
+				# 密码认证有效期：uci pass_timeout，默认 180 天（15552000 秒；0 = 永久）
+				ttl="$(wf_ttl_or "$(wf_uci pass_timeout)" 15552000)"
+			fi
 			[ "$ok" = "1" ] || failmsg="密码不正确，请重新输入" ;;
 		userpass)
 			u="$(urldecode "$(fv username)")"
 			p="$(urldecode "$(fv pass)")"
 			if [ -n "$u" ] && [ -n "$p" ]; then
+				# users 每项：账号:密码 或 账号:密码:有效期（30d 天 / 12h 小时 / 30m 分钟 / 纯数字=秒 / 0=永久）
 				for ent in $(wf_uci users); do
-					if [ "$ent" = "$u:$p" ]; then ok=1; auth_user="$u"; break; fi
+					ent_u="${ent%%:*}"
+					ent_rest="${ent#*:}"
+					ent_p="$ent_rest"
+					ent_ttl=""
+					case "$ent_rest" in
+						*:*)
+							# 最后一段能解析成有效期 → 才算「账号:密码:有效期」；否则整段都是密码（兼容密码里带冒号）
+							if _ts="$(wf_parse_dur "${ent_rest##*:}")"; then
+								ent_p="${ent_rest%:*}"
+								ent_ttl="$_ts"
+							fi ;;
+					esac
+					if [ "$ent_u" = "$u" ] && [ "$ent_p" = "$p" ]; then
+						ok=1; auth_user="$u"
+						# 每个账号自己的有效期优先；没写就用 userpass_timeout（默认 86400 = 1 天；0 = 永久）
+						if [ -n "$ent_ttl" ]; then ttl="$ent_ttl"; else ttl="$(wf_ttl_or "$(wf_uci userpass_timeout)" 86400)"; fi
+						break
+					fi
 				done
-			fi
-			if [ "$ok" = "1" ]; then
-				# 用户认证单独的有效期：默认 24 小时（86400 秒；uci userpass_timeout，0 = 永久）
-				ttl="$(wf_uci userpass_timeout)"
-				case "$ttl" in ''|*[!0-9]*) ttl=86400 ;; esac
 			fi
 			[ "$ok" = "1" ] || failmsg="账号或密码不正确" ;;
 		trial)
@@ -250,9 +296,8 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 				fi
 			fi
 			if [ "$ok" = "1" ]; then
-				tt="$(wf_uci trial_timeout)"
-				case "$tt" in ''|*[!0-9]*) tt=1800 ;; esac
-				ttl="$tt"
+				# 试用认证默认 5 分钟（300 秒；uci trial_timeout，0 = 永久）
+				ttl="$(wf_ttl_or "$(wf_uci trial_timeout)" 300)"
 				[ -n "$ckey" ] && echo "$ckey" >> "$WF_TMP/trial_used"
 			fi ;;
 		totp)
@@ -279,6 +324,8 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 			elif wf_totp_verify "$code"; then
 				ok=1
 				rm -f "$tlock" 2>/dev/null
+				# 动态验证码有效期：uci totp_timeout，默认 43200 秒 = 0.5 天（12 小时；0 = 永久）
+				ttl="$(wf_ttl_or "$(wf_uci totp_timeout)" 43200)"
 			else
 				failmsg="动态验证码不正确或已过期"
 				mkdir -p "$WF_TMP" 2>/dev/null
@@ -287,10 +334,23 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 			fi ;;
 		voucher)
 			v="$(urldecode "$(fv pass)")"
-			if [ -n "$v" ] && printf '%s' " $(wf_uci vouchers) " | grep -qF " $v "; then
+			# 卡密条目格式：上网码:天数（LuCI 手动生成 1/3/7 天；老条目不带 :天数 按 1 天算）
+			vhit=""; vdays=1
+			if [ -n "$v" ]; then
+				for ent in $(wf_uci vouchers); do
+					ent_c="${ent%%:*}"
+					ent_d=1
+					case "$ent" in *:*) ent_d="${ent##*:}" ;; esac
+					case "$ent_d" in ''|*[!0-9]*) ent_d=1 ;; esac
+					if [ "$ent_d" -lt 1 ] || [ "$ent_d" -gt 3650 ]; then ent_d=1; fi
+					if [ "$ent_c" = "$v" ]; then vhit="$ent"; vdays="$ent_d"; break; fi
+				done
+			fi
+			if [ -n "$vhit" ]; then
 				ok=1
 				auth_user="$v"
-				uci -q del_list "wifiauth.main.vouchers=$v"
+				ttl=$((vdays * 86400))   # 有效期从认证成功开始算：1 天 = 24 小时
+				uci -q del_list "wifiauth.main.vouchers=$vhit"
 				uci -q commit wifiauth
 			else
 				failmsg="上网码不存在或已使用"

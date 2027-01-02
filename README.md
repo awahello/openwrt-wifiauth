@@ -22,14 +22,14 @@ uninstall-on-router.sh  ← 卸干净
 | 认证服务 | `wifiauth` 服务（`/etc/init.d/wifiauth`） |
 | 未认证只弹认证页、不能用网 | nft 劫持 DNS(53) + HTTP(80) → 本地认证页（系统联网检测直接返回认证页 → 自动弹窗）；HTTPS(443) 直接 RST；其余转发全 drop |
 | 放行条件 | **只对 LAN 接口生效**（`lan_only=1`，默认）：只有 **已认证设备**（MAC 在 `auth` 集合；关闭「只对 LAN 接口生效」时三层隧道 IP 在 `auth_ip` 集合）和 **免认证 MAC**（`bypass_mac` → nft `bypass` 集合）能上网；WireGuard / Tailscale 等隧道接口默认完全不拦截 |
-| 密码认证 | `auth_methods` 里的 `password`（一个共享密码）；**开启插件必须启用它**，默认密码 `admin` |
+| 密码认证 | `auth_methods` 里的 `password`（一个共享密码）；**开启插件必须启用它**，默认密码 `admin`；**认证有效期默认 180 天**（`pass_timeout`，默认 15552000 秒，0 = 永久） |
 | 必须启用密码认证（防锁死） | 开启插件（`enabled=1`）必须启用「密码认证（固定密码）」`password`（默认密码 `admin`），否则不允许开启：LuCI 保存时强制关闭「启用」并提示，`wifiauth.sh` 启动时拒绝启动（避免只开 TOTP / 卡密等导致全部认证方式失效、无法登录后台） |
-| 用户认证 | `auth_methods` 里的 `userpass`（账号 + 密码）；**默认认证有效期 24 小时**（`userpass_timeout`，默认 86400 秒，0 = 永久） |
-| 动态验证码认证（TOTP） | `auth_methods` 里的 `totp`：后台生成密钥 + `otpauth://totp/...` 链接，门户里输验证器 App 的 6 位动态码 |
-| 试用认证 | `auth_methods` 里的 `trial`（限时 / 每台一次） |
-| 上网码认证 | `auth_methods` 里的 `voucher`（一次性卡密，用完自动从列表删） |
-| 认证有效期 | `session_timeout`（秒；0 = 永久）；用户认证单独用 `userpass_timeout`（默认 86400 = 24 小时） |
-| 免认证白名单（只认 MAC） | `bypass_mac`（nft `bypass` 集合）；设备名称/备注存 `bypass_name`（LuCI 里看/改，只做识别用） |
+| 用户认证 | `auth_methods` 里的 `userpass`（账号 + 密码）；**默认认证有效期 1 天**（`userpass_timeout`，默认 86400 秒，0 = 永久）；**每个账号可在后台单独设有效期**（`users` 写成 `账号:密码:有效期`，如 `vip:abcdef:30d`，支持 `30d` 天 / `12h` 小时 / `30m` 分钟 / 纯数字秒 / `0` 永久） |
+| 动态验证码认证（TOTP） | `auth_methods` 里的 `totp`：后台生成密钥 + `otpauth://totp/...` 链接，门户里输验证器 App 的 6 位动态码；**认证有效期默认 0.5 天**（12 小时，`totp_timeout` 默认 43200 秒，0 = 永久） |
+| 试用认证 | `auth_methods` 里的 `trial`（限时 / 每台一次）；**默认 5 分钟**（`trial_timeout` 默认 300 秒） |
+| 上网码认证 | `auth_methods` 里的 `voucher`（一次性卡密，用完自动从列表删）；**在 LuCI 里手动生成 1 / 3 / 7 天的上网码**（`vouchers` 每项 `上网码:天数`，有效期从认证成功开始算） |
+| 认证有效期 | 按认证方式分别设置（秒；0 = 永久）：密码 `pass_timeout`（默认 15552000 = 180 天）、用户 `userpass_timeout`（默认 86400 = 1 天，可按账号单独设）、TOTP `totp_timeout`（默认 43200 = 0.5 天）、试用 `trial_timeout`（默认 300 = 5 分钟）、上网码按卡密天数（1/3/7 天）；`session_timeout` 只作兜底 |
+| 免认证白名单（只认 MAC） | `bypass_mac`（nft `bypass` 集合）；免认证设备**不需要认证直接正常上网**（nft 直接 return 放行，认证页显示「免认证设备，可以上网了」）；设备名称/备注存 `bypass_name`（LuCI 里看/改，只做识别用） |
 | 认证用户列表 | `wifiauth.sh status` / `nft list set inet wifiauth auth` |
 | 认证后跳转网址（固定） | `redirect_url` 固定为 `https://www.akkdiy.cn`（后台只读显示，不可修改；认证成功后「继续上网 →」/ 免认证设备统一 302 到官网） |
 | 认证页域名（隐藏 IP，固定） | 固定为 `wifiauth.akkdiy.cn`（后台只读显示，不可修改；要换域名需改 `wifiauth.sh` 的 `WF_FIXED_PORTAL_HOST` 与 `wifiauth.lua` 的 `FIXED_PORTAL_HOST`）：未认证跳转 / 退出登录 / 认证页预览都用 `http://wifiauth.akkdiy.cn:<portal_port>`，路由器自动在主 dnsmasq 加本地解析（已认证设备也能打开） |
@@ -125,13 +125,15 @@ opkg install wifiauth_*.ipk luci-app-wifiauth_*.ipk
 | `portal_dns_entry` | （自动） | 内部状态：本插件在主 dnsmasq 里加的那条解析记录（如 `/wifiauth.akkdiy.cn/192.168.1.1`），用于换域名 / 清空 / 卸载时精确删除；不用手改 |
 | `portal_port80` | 1 | 隐藏端口号和路径（默认开）：`1` = 认证页对外地址改用 80 端口 + 根路径 `http://wifiauth.akkdiy.cn/`（不带 `:portal_port`，也不带 `/cgi-bin/portal`）。未认证设备 80 仍被 nft 重定向到 `portal_port`，认证页 uhttpd 的 `-E /cgi-bin/portal` 把 `/` 和 `/wifiauth-img/...` 交给 CGI/静态文件；已认证设备走主 uhttpd（`index_page=cgi-bin/portal`，图片在 `/www/wifiauth-img/`）；`0` = 用 `http://wifiauth.akkdiy.cn:<portal_port>/cgi-bin/portal`。停用 / 卸载自动恢复主 uhttpd 的 `index_page` |
 | `dns_port` | 15353 | 劫持 DNS 的端口（单独 dnsmasq 实例，只监听 lan_ip） |
-| `session_timeout` | 3600 | 认证有效期（秒）；0 = 永久（密码 / 动态验证码 / 上网码等方式用） |
+| `session_timeout` | 3600 | 兜底认证有效期（秒）；0 = 永久。只作兜底（未知方式 / 老配置），各认证方式用各自的有效期（见下） |
 | `auth_methods` | 列表（默认 `password`） | 启用的认证方式（可多选）：`password` 密码 / `userpass` 用户 / `totp` 动态验证码 / `trial` 试用 / `voucher` 上网码；没这个字段 = 密码认证；`none` = 一个都不启用。**开启插件时必须包含 `password`（密码认证·固定密码）**，否则不允许开启 |
 | `password` | `admin` | 密码认证（固定密码）的密码；留空 / 没设时按默认 `admin` 处理（开启插件必须启用密码认证；首次启用后请尽快改成自己的密码） |
-| `users` | 列表 | 用户认证账号，每项 `账号:密码` |
-| `userpass_timeout` | 86400 | 用户认证（`userpass`）的认证有效期（秒）；**默认 86400 = 24 小时**；0 = 永久；没写或留空也按 24 小时算 |
-| `vouchers` | 列表 | 上网码认证的卡密（一次性） |
-| `trial_timeout` / `trial_once` | 1800 / 1 | 试用时长（秒）/ 每台设备是否只能试用一次 |
+| `pass_timeout` | 15552000 | 密码认证（固定密码）的认证有效期（秒）；**默认 15552000 = 180 天**；0 = 永久；没写或留空也按 180 天算 |
+| `users` | 列表 | 用户认证账号，每项 `账号:密码` 或 `账号:密码:有效期`（有效期可写 `30d` 天 / `12h` 小时 / `30m` 分钟 / 纯数字秒 / `0` 永久；不写 = 用 `userpass_timeout`）。每个账号单独的有效期优先 |
+| `userpass_timeout` | 86400 | 用户认证（`userpass`）的默认认证有效期（秒，账号行末尾没写有效期时用它）；**默认 86400 = 1 天**；0 = 永久；没写或留空也按 1 天算 |
+| `vouchers` | 列表 | 上网码认证的卡密（一次性，用完自动删），每项 `上网码:天数`（LuCI 里点按钮手动生成 1 / 3 / 7 天的；老格式不带 `:天数` 按 1 天算） |
+| `trial_timeout` / `trial_once` | 300 / 1 | 试用时长（秒，默认 300 = 5 分钟）/ 每台设备是否只能试用一次 |
+| `totp_timeout` | 43200 | 动态验证码（TOTP）的认证有效期（秒）；**默认 43200 = 0.5 天（12 小时）**；0 = 永久；没写或留空也按 0.5 天算 |
 | `totp_secret` | （后台自动生成） | 动态验证码（TOTP）密钥：32 位 base32（A-Z2-7）；LuCI 可重新生成；`wifiauth.sh totp` 输出 `otpauth://` 链接 |
 | `totp_issuer` | wifiauth | 验证器 App 里显示的名称（`otpauth://totp/<issuer>:wifi?...`） |
 | `page_title` / `page_contact` / `page_intro` | — | 认证页文字：标题 / 联系方式 / 简介 |
@@ -238,7 +240,7 @@ LuCI → 服务 → WiFi 认证。只有本地认证一种模式，页面区块�
 |---|---|
 | 基本设置 | enabled、lan_iface（自动列网卡）、**lan_only（只对 LAN 接口生效，默认开）**、lan_extra（附加三层接口，仅关闭 lan_only 时有效）、portal_port、**portal_host（认证页域名，固定 wifiauth.akkdiy.cn，只读不可改）**、**portal_port80（隐藏端口号，用 80 端口访问认证页）**、dns_port、session_timeout |
 | 认证页外观 | 认证页预览链接、page_title、page_contact（提示 `www.akkdiy.cn`）、page_intro、**认证页图片（固定内置：带版权与官网水印的头像 / 轮播图 / 背景图，只读预览，已取消自定义上传）**、**redirect_url（认证成功后跳转至，固定 https://www.akkdiy.cn，只读不可改）** |
-| 认证方式 | auth_methods（多选：密码 / 用户 / 动态验证码 / 试用 / 上网码；**开启插件必须启用「密码认证（固定密码）」，否则保存时强制关闭「启用」并提示**）+ 各方式参数（密码，默认 `admin`、users、**userpass_timeout（用户认证有效期，默认 86400 = 24 小时）**、trial_timeout/trial_once、vouchers）+ **动态验证码（TOTP）**：显示当前密钥与 `otpauth://` 链接、totp_issuer、勾选重新生成密钥 |
+| 认证方式 | auth_methods（多选：密码 / 用户 / 动态验证码 / 试用 / 上网码；**开启插件必须启用「密码认证（固定密码）」，否则保存时强制关闭「启用」并提示**）+ 各方式参数（密码，默认 `admin`、**pass_timeout（密码认证有效期，默认 15552000 = 180 天）**、users（每行 `账号:密码[:有效期]`，可给每个账号单独设时长）、**userpass_timeout（用户认证默认有效期，默认 86400 = 1 天）**、trial_timeout（默认 300 = 5 分钟）/trial_once、**上网码：卡密列表 + 「生成 1 天 / 3 天 / 7 天上网码」「删除」按钮（手动生成）**）+ **动态验证码（TOTP）**：显示当前密钥与 `otpauth://` 链接、**totp_timeout（默认 43200 = 0.5 天）**、totp_issuer、勾选重新生成密钥 |
 | 已认证设备 | 已认证设备表（IP / MAC / 主机名 / 认证方式 / 用户 / 剩余有效期，含三层 IP 客户端）+「取消认证」「设置过期（分钟）」+ ios_mac_inherit 开关 |
 | 免认证设置 | 选择设备加入免认证（弹窗多选）、bypass_mac、**免认证 MAC · 设备名称 / 备注**（每个 MAC 显示当前识别到的设备名/IP，可填备注，保存到 `bypass_name`） |
 | 关于 / 版权归属 | 作者 AWA、© 2026 AWA、官网 www.akkdiy.cn、GitHub 仓库链接、许可说明（只显示，不写配置） |
@@ -276,13 +278,14 @@ LuCI → 服务 → WiFi 认证。只有本地认证一种模式，页面区块�
 
 | 方式 | 值 | 说明 |
 |---|---|---|
-| 密码认证 | `password` | 门户里输 `password`（共享密码），比对 `uci wifiauth.main.password` |
-| 用户认证 | `userpass` | 门户里输账号 + 密码，比对 `users` 列表（`账号:密码`）；**认证有效期默认 24 小时**（`userpass_timeout`，默认 86400 秒，0 = 永久） |
-| 动态验证码 | `totp` | 门户里输 **6 位动态码**，用验证器 App（Google Authenticator 等）生成。密钥 `totp_secret`（32 位 base32，后台自动生成，LuCI 可重新生成），链接 `otpauth://totp/<issuer>:wifi?secret=<secret>&issuer=<issuer>&algorithm=SHA1&digits=6&period=30`。算法 RFC 6238：HMAC-SHA1（`openssl dgst -sha1 -mac HMAC`），30 秒一步，允许 ±1 步（±30 秒）误差；同一设备 10 分钟内连续错 8 次会暂时拒试（限流），错误提示「动态验证码不正确或已过期」 |
-| 试用认证 | `trial` | 限时试用（`trial_timeout` 秒），`trial_once=1` 时每台设备只能试用一次 |
-| 上网码认证 | `voucher` | 一次性卡密（`vouchers` 列表），用完自动删 |
+| 密码认证 | `password` | 门户里输 `password`（共享密码），比对 `uci wifiauth.main.password`；**认证有效期默认 180 天**（`pass_timeout`，默认 15552000 秒，0 = 永久） |
+| 用户认证 | `userpass` | 门户里输账号 + 密码，比对 `users` 列表（`账号:密码` 或 `账号:密码:有效期`，有效期支持 `30d` 天 / `12h` 小时 / `30m` 分钟 / 纯数字秒 / `0` 永久）；**默认有效期 1 天**（`userpass_timeout`，默认 86400 秒，0 = 永久）；**每个账号单独设的有效期优先**（例：`rabbit:pass` 用默认 1 天，`vip:pass:30d` 单独 30 天） |
+| 动态验证码 | `totp` | 门户里输 **6 位动态码**，用验证器 App（Google Authenticator 等）生成。密钥 `totp_secret`（32 位 base32，后台自动生成，LuCI 可重新生成），链接 `otpauth://totp/<issuer>:wifi?secret=<secret>&issuer=<issuer>&algorithm=SHA1&digits=6&period=30`。算法 RFC 6238：HMAC-SHA1（`openssl dgst -sha1 -mac HMAC`），30 秒一步，允许 ±1 步（±30 秒）误差；同一设备 10 分钟内连续错 8 次会暂时拒试（限流），错误提示「动态验证码不正确或已过期」。**认证有效期默认 0.5 天（12 小时）**（`totp_timeout`，默认 43200 秒，0 = 永久） |
+| 试用认证 | `trial` | 限时试用（`trial_timeout` 秒，**默认 300 秒 = 5 分钟**），`trial_once=1` 时每台设备只能试用一次 |
+| 上网码认证 | `voucher` | 一次性卡密：在 LuCI「上网码认证 · 卡密列表」里点「生成 1 天 / 3 天 / 7 天上网码」手动生成（`vouchers` 每项 `上网码:天数`）；认证成功后按天数放行（1 天 = 86400 秒）并自动从列表删除，同一条卡密不能重复用 |
 
-- 认证接口：`POST /cgi-bin/portal`，表单 `method=<方式>&pass=<值>`（TOTP 的 `pass` 是 6 位数字；`userpass` 另有 `username=<账号>`）。成功后写 nft `auth` 集合（`timeout session_timeout`；`userpass` 用 `userpass_timeout`，默认 86400 秒 = 24 小时；`trial` 用 `trial_timeout`）并记入 `/tmp/wifiauth/authdb`。
+- 认证接口：`POST /cgi-bin/portal`，表单 `method=<方式>&pass=<值>`（TOTP 的 `pass` 是 6 位数字；`userpass` 另有 `username=<账号>`）。成功后写 nft `auth` 集合（按认证方式的有效期：`pass_timeout` 180 天 / 账号单独有效期或 `userpass_timeout` 1 天 / `totp_timeout` 0.5 天 / `trial_timeout` 5 分钟 / 卡密天数 × 86400；`session_timeout` 只兜底）并记入 `/tmp/wifiauth/authdb`。
+- 免认证设备（`bypass_mac` → nft `bypass` 集合）不需要任何认证，直接放行正常上网（认证页显示「免认证设备，可以上网了」，没有退出登录按钮）。
 - 命令行查看 / 重置 TOTP：`wifiauth.sh totp` 输出当前 `otpauth://` 链接（没密钥会自动生成）；`wifiauth.sh totp-new` 重新生成密钥并输出新链接。
 - 依赖：`openssl`（TOTP HMAC 计算；OpenWrt 包 `openssl-util`，24.10 默认自带 `/usr/bin/openssl`）。
 - 已删除：一键认证（click）、倒计时认证（countdown）、手机认证（phone）；旧版 `auth_mode` / `backend` / 云端相关字段不再使用（保存时自动清理）。

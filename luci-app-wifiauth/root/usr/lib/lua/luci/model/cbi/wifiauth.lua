@@ -326,6 +326,39 @@ local function bypass_html()
 	return h
 end
 
+-- 「上网码认证 · 卡密列表」表（手动生成 1 / 3 / 7 天）：
+--   uci vouchers 每项格式 "上网码:天数"（老条目没有 :天数 按 1 天算；用过的卡密认证成功后 CGI 自动删）
+--   「生成 X 天」「删除」按钮提交表单 → commit_handler 按 voucher_gen / voucher_del 处理并入盘（不用再点保存）
+local function voucher_html()
+	local list = cfg_list("vouchers")
+	local gen = '<div style="margin-bottom:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">'
+		.. '<span>手动生成上网码：</span>'
+	for _, d in ipairs({ 1, 3, 7 }) do
+		gen = gen .. '<button type="submit" class="btn cbi-button cbi-button-add" name="cbid.wifiauth.main.voucher_gen" value="' .. d
+			.. '">生成 ' .. d .. ' 天上网码</button>'
+	end
+	gen = gen .. '</div>'
+	if #list == 0 then
+		return gen .. '<span class="wf-dim">还没有上网码：点上面对应天数的按钮生成（有效期从认证成功开始算，1 天 = 24 小时）。</span>'
+	end
+	local h = gen .. '<table style="width:100%;border-collapse:collapse;font-size:13px">'
+		.. '<tr style="text-align:left"><th>上网码（一次性）</th><th>有效期（从认证成功开始算）</th><th>操作</th></tr>'
+	for _, ent in ipairs(list) do
+		ent = tostring(ent)
+		local code, days = ent:match("^([^:]+):([0-9]+)$")
+		if not code then code, days = ent, "1" end
+		local del = '<button type="submit" class="btn cbi-button cbi-button-remove" name="cbid.wifiauth.main.voucher_del" value="' .. attr(ent)
+			.. '" onclick="return confirm(\'确定删除这个上网码？\')">删除</button>'
+		h = h .. '<tr>'
+			.. '<td style="font-family:monospace;white-space:nowrap;user-select:all">' .. attr(code) .. '</td>'
+			.. '<td>' .. attr(days) .. ' 天</td>'
+			.. '<td>' .. del .. '</td>'
+			.. '</tr>'
+	end
+	h = h .. '</table><div class="wf-dim" style="margin-top:6px">上网码只能用一次：认证成功后自动从列表删除；点「生成」/「删除」会立即保存，不用再点「保存并应用」。</div>'
+	return h
+end
+
 -- 已经免认证的 MAC 集合（弹窗里给这些设备打「已免认证」标记）
 local bypassed = {}
 for mac in uci_get("bypass_mac"):gmatch("%x%x:%x%x:%x%x:%x%x:%x%x:%x%x") do
@@ -431,7 +464,8 @@ o.default = "15353"
 o.datatype = "port"
 o.rmempty = false
 
-o = s:option(Value, "session_timeout", translate("认证有效期（秒，0 = 永久）"))
+o = s:option(Value, "session_timeout", translate("兜底认证有效期（秒，0 = 永久）"),
+	translate("只作兜底（未知方式 / 老配置）。各认证方式用各自的有效期：密码认证（默认 180 天）、用户认证（默认 1 天，可按账号单独设）、动态验证码（默认 0.5 天）、试用认证（默认 300 秒 = 5 分钟）、上网码（按卡密天数）"))
 o.default = "3600"
 o.datatype = "uinteger"
 o.rmempty = false
@@ -521,18 +555,25 @@ o.password = true
 o.rmempty = true
 o.description = translate("开启插件必须启用「密码认证（固定密码）」。留空 = 使用默认密码 admin；启用后请尽快改成自己的密码。")
 
-o = s:option(DynamicList, "users", translate("用户认证 · 账号列表"),
-	translate("每行一个「账号:密码」，例：admin:123456"))
+o = s:option(Value, "pass_timeout", translate("密码认证 · 认证有效期（秒）"),
+	translate("用「密码认证（固定密码）」登录成功后放行多久；默认 15552000 秒 = 180 天；0 = 永久（直到退出登录或被管理员取消认证）。留空也按 180 天算"))
+o.default = "15552000"
+o.datatype = "uinteger"
 o.rmempty = true
 
-o = s:option(Value, "userpass_timeout", translate("用户认证 · 认证有效期（秒）"),
-	translate("用「用户认证」登录成功后放行多久；默认 86400 秒 = 24 小时；0 = 永久（直到退出登录或被管理员取消认证）。留空也按 24 小时算"))
+o = s:option(DynamicList, "users", translate("用户认证 · 账号列表（可在每行末尾单独设有效期）"),
+	translate("每行一个「账号:密码」或「账号:密码:有效期」，例：admin:123456 或 vip:abcdef:30d。有效期可写 30d（天）、12h（小时）、30m（分钟）、纯数字（秒）、0 = 永久；不写有效期 = 用下面的默认有效期（1 天）。每个账号单独的设置优先"))
+o.rmempty = true
+
+o = s:option(Value, "userpass_timeout", translate("用户认证 · 默认有效期（秒）"),
+	translate("账号行末尾没写有效期时用这个；默认 86400 秒 = 24 小时（1 天）；0 = 永久（直到退出登录或被管理员取消认证）。留空也按 1 天算"))
 o.default = "86400"
 o.datatype = "uinteger"
 o.rmempty = true
 
 o = s:option(Value, "trial_timeout", translate("试用认证 · 试用时长（秒）"))
-o.default = "1800"
+o.default = "300"
+o.description = translate("试用认证放行多久；默认 300 秒 = 5 分钟；0 = 永久")
 o.datatype = "uinteger"
 o.rmempty = true
 
@@ -540,8 +581,14 @@ o = s:option(Flag, "trial_once", translate("试用认证 · 每台设备只能�
 o.default = "1"
 o.rmempty = false
 
-o = s:option(DynamicList, "vouchers", translate("上网码认证 · 卡密列表"),
-	translate("一张只能用一次，用完自动删"))
+o = s:option(DummyValue, "_voucher_list", translate("上网码认证 · 卡密列表（手动生成 1 / 3 / 7 天）"))
+o.rawhtml = true
+o.value = function() return voucher_html() end
+
+o = s:option(Value, "totp_timeout", translate("动态验证码 · 认证有效期（秒）"),
+	translate("用动态验证码（TOTP）登录成功后放行多久；默认 43200 秒 = 0.5 天（12 小时）；0 = 永久（直到退出登录或被管理员取消认证）。留空也按 0.5 天算"))
+o.default = "43200"
+o.datatype = "uinteger"
 o.rmempty = true
 
 o = s:option(Value, "totp_issuer", translate("动态验证码 · 验证器里显示的名称（issuer）"),
@@ -799,6 +846,59 @@ m.commit_handler = function(self, state)
 		uci:set_list("wifiauth", "main", "bypass_name", nlist)
 	else
 		pcall(function() uci:delete("wifiauth", "main", "bypass_name") end)
+	end
+
+	-- ②.6 上网码（一次性卡密）手动生成 / 删除：
+	--      · voucher_gen = 1|3|7（点「生成 N 天上网码」按钮）→ 生成一个 8 位随机码（XXXX-XXXX，去掉易混淆的 I O 0 1），
+	--        追加 "上网码:天数" 到 uci vouchers（认证成功后按天数放行，CGI 用完自动删）
+	--      · voucher_del = 卡密条目（点「删除」按钮）→ 从 uci vouchers 删掉这一条
+	--      卡密只在认证时由认证页 CGI 现读 uci，改完不用重启服务（④ 统一 commit 入盘）
+	local vgen = fv("voucher_gen")
+	if vgen == "1" or vgen == "3" or vgen == "7" then
+		local days = tonumber(vgen)
+		local list = uci:get_list("wifiauth", "main", "vouchers") or {}
+		local have = {}
+		for _, e in ipairs(list) do
+			local c = tostring(e):match("^([^:]+)")
+			if c then have[c] = true end
+		end
+		local alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+		local f = io.open("/dev/urandom", "rb")
+		local code = nil
+		for _ = 1, 20 do
+			if not f then break end
+			local raw = f:read(8)
+			if not raw or #raw < 8 then break end
+			local cs = {}
+			for i = 1, 8 do
+				local idx = (raw:byte(i) % #alphabet) + 1
+				cs[#cs + 1] = alphabet:sub(idx, idx)
+			end
+			local s8 = table.concat(cs)
+			local c = s8:sub(1, 4) .. "-" .. s8:sub(5, 8)
+			if not have[c] then code = c; break end
+		end
+		if f then f:close() end
+		if code then
+			list[#list + 1] = code .. ":" .. tostring(days)
+			uci:set_list("wifiauth", "main", "vouchers", list)
+			luci.sys.call("logger -t wifiauth 'LuCI: voucher generated (" .. tostring(days) .. "d)'")
+		end
+	end
+	local vdel = fv("voucher_del")
+	if vdel ~= "" then
+		local list = uci:get_list("wifiauth", "main", "vouchers") or {}
+		local nl, hit = {}, false
+		for _, e in ipairs(list) do
+			if tostring(e) == vdel then hit = true else nl[#nl + 1] = tostring(e) end
+		end
+		if hit then
+			if #nl > 0 then
+				uci:set_list("wifiauth", "main", "vouchers", nl)
+			else
+				pcall(function() uci:delete("wifiauth", "main", "vouchers") end)
+			end
+		end
 	end
 
 	-- ③ 清理已删除功能的遗留 uci 键（旧云端认证 / 免认证 IP / 公网 IP 与域名白名单 / 弹窗开关 / 旧模式与旧认证方式参数）
