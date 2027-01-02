@@ -48,6 +48,15 @@ define Package/wifiauth/install
 	$(INSTALL_DATA) ./files/portal/img/default-avatar.svg $(1)/usr/share/wifiauth/portal/img/default-avatar.svg
 	$(INSTALL_DATA) ./files/portal/img/default-bg.svg $(1)/usr/share/wifiauth/portal/img/default-bg.svg
 	$(INSTALL_DATA) ./files/portal/img/default-carousel.svg $(1)/usr/share/wifiauth/portal/img/default-carousel.svg
+	# 站内图片对外路径 /wifiauth-img/...（不带端口）：认证页 uhttpd（portal/wifiauth-img）+ 主 uhttpd（/www/wifiauth-img，已认证页/预览用）
+	$(INSTALL_DIR) $(1)/usr/share/wifiauth/portal/wifiauth-img
+	$(INSTALL_DATA) ./files/portal/img/default-avatar.svg $(1)/usr/share/wifiauth/portal/wifiauth-img/default-avatar.svg
+	$(INSTALL_DATA) ./files/portal/img/default-bg.svg $(1)/usr/share/wifiauth/portal/wifiauth-img/default-bg.svg
+	$(INSTALL_DATA) ./files/portal/img/default-carousel.svg $(1)/usr/share/wifiauth/portal/wifiauth-img/default-carousel.svg
+	$(INSTALL_DIR) $(1)/www/wifiauth-img
+	$(INSTALL_DATA) ./files/portal/img/default-avatar.svg $(1)/www/wifiauth-img/default-avatar.svg
+	$(INSTALL_DATA) ./files/portal/img/default-bg.svg $(1)/www/wifiauth-img/default-bg.svg
+	$(INSTALL_DATA) ./files/portal/img/default-carousel.svg $(1)/www/wifiauth-img/default-carousel.svg
 	$(INSTALL_BIN)  ./files/portal/cgi-bin/portal $(1)/usr/share/wifiauth/portal/cgi-bin/portal
 	# 80 端口认证页入口（portal_port80=1 时已认证设备走主 uhttpd 的 /cgi-bin/portal → 认证页 CGI）
 	$(INSTALL_DIR) $(1)/www/cgi-bin

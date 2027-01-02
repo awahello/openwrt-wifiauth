@@ -126,7 +126,8 @@ body{min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC"
         <p class="tip-ok">✅ 改完重新连接一次 WiFi 就生效，之后不会再反复要求认证。</p>
       </div>
     </details>
-    <p class="foot">IP {{IP}} · MAC {{MAC}}</p>
+    <!-- 不显示 IP（避免认证页里出现 10.x 这类内网地址；只显示本机 MAC 方便核对免认证设备） -->
+    <p class="foot">本机 MAC {{MAC}}</p>
     <!-- 版权：官网只写文字不做链接（链接会让浏览器在未认证时预解析该域名，劫持 DNS 下缓存成路由器 IP，认证后点「继续上网」可能打不开） -->
     <p class="credit">Powered by <a href="https://github.com/awahello/openwrt-wifiauth" target="_blank" rel="noopener">wifiauth</a> · © 2026 AWA · www.akkdiy.cn</p>
   </div>
@@ -180,7 +181,7 @@ body{min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC"
     var checkAuth = function () {
       if (checking || document.hidden) return;
       checking = true;
-      fetch('/cgi-bin/portal?action=status', { cache: 'no-store', credentials: 'same-origin' })
+      fetch('?action=status', { cache: 'no-store', credentials: 'same-origin' })
         .then(function (r) { return r.text(); })
         .then(function (t) { if (t.replace(/\s+/g, '') !== '1') location.reload(); })
         .catch(function () {})

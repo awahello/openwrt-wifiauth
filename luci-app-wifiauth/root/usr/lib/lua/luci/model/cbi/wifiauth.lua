@@ -141,7 +141,7 @@ local DEFAULT_PASS = "admin"
 -- 保存时因「开启但没启用密码认证」被强制关闭的提示：写 /tmp 标记文件，页面下次以 GET 打开时显示一次并删除
 local NOTICE_FILE = "/tmp/wifiauth_luci_notice"
 
--- 是否隐藏端口号（uci portal_port80=1）：认证页对外地址改用 80 端口（http://<域名或IP>/cgi-bin/portal，不带 :18080）
+-- 是否隐藏端口号（uci portal_port80=1）：认证页对外地址改用 80 端口 + 根路径（http://<域名>/，不带 :18080 也不带 /cgi-bin/portal）
 local function port80_on()
 	return uci_get("portal_port80") == "1"
 end
@@ -154,14 +154,6 @@ local function portal_base()
 	local port = uci_get("portal_port")
 	if port == "" then port = "18080" end
 	return "http://" .. host .. ":" .. port
-end
-
--- 认证页静态资源（/img/...）的地址：始终带认证页 uhttpd 的端口
--- （portal_port80=1 时页面在 80 端口，图片仍从 :portal_port 取，所以地址栏始终不显示端口）
-local function portal_asset_base()
-	local port = uci_get("portal_port")
-	if port == "" then port = "18080" end
-	return "http://" .. FIXED_PORTAL_HOST .. ":" .. port
 end
 
 -- ============================================================================
@@ -420,11 +412,11 @@ end
 -- 隐藏端口号（可选）：认证页对外地址改用 80 端口 + 根路径 http://<域名>/
 --   未认证设备：nft 把 80 端口重定向到 portal_port（URL 不变）；认证页 uhttpd 把 / 交给 CGI（-E /cgi-bin/portal）
 --   已认证设备：主 uhttpd 的 /www/cgi-bin/portal 转发脚本给认证页 CGI（退出登录 / 预览用）；不改 LuCI 的 80 端口
---   页面里表单 action 用 /，/img/... 自动走 :portal_port（地址栏始终不显示端口和路径）
+--   页面里表单 action 用 /，站内图片用根路径 /wifiauth-img/...（不带端口）；页面、图片、表单全都走 80 端口，地址栏和页面源码都不显示端口号和 /cgi-bin/portal
 o = s:option(Flag, "portal_port80", translate("隐藏端口号和路径（地址只显示 http://域名/）"),
-	translate("勾选后认证页地址变成 http://wifiauth.akkdiy.cn/（不带 :端口号，也不带 /cgi-bin/portal）；页面里的图片自动从认证页端口取，地址栏始终不显示端口和路径。不改动 LuCI 管理端口。勾选后已认证设备直接打开 http://wifiauth.akkdiy.cn/ 仍停在认证页（已认证 / 继续上网 / 退出登录，不再跳 LuCI）；管理员用 http://<路由器IP>/ 打开后台会自动跳到 /cgi-bin/luci/，不受影响；停用或卸载时自动恢复主 uhttpd 的 index_page。"))
-o.default = "0"
-o.rmempty = true
+	translate("勾选后认证页地址变成 http://wifiauth.akkdiy.cn/（不带 :端口号，也不带 /cgi-bin/portal）；页面、图片、继续上网/退出登录链接全部走 80 端口和根路径，地址栏始终只显示 http://wifiauth.akkdiy.cn/。不改动 LuCI 管理端口。勾选后已认证设备直接打开 http://wifiauth.akkdiy.cn/ 仍停在认证页（已认证 / 继续上网 / 退出登录，不再跳 LuCI）；管理员用 http://<路由器IP>/ 打开后台会自动跳到 /cgi-bin/luci/，不受影响；停用或卸载时自动恢复主 uhttpd 的 index_page。"))
+o.default = "1"
+o.rmempty = false
 
 o = s:option(Value, "dns_port", translate("DNS 劫持端口"))
 o.default = "15353"
@@ -445,8 +437,10 @@ o = s:option(DummyValue, "_page_preview", translate("认证页预览"))
 o.rawhtml = true
 o.value = function()
 	local base = portal_base()
-	-- 可点击的预览地址：已认证的管理员电脑走主 uhttpd 的 /cgi-bin/portal 转发脚本（隐藏模式下 / 会进 LuCI）
+	-- 可点击的预览地址：隐藏模式下用根路径 http://<域名>/（主 uhttpd 的 index_page 交给认证页 CGI，地址栏不出现 /cgi-bin/portal）；
+	-- 非隐藏模式仍是 http://<域名>:<portal_port>/cgi-bin/portal
 	local link = base .. "/cgi-bin/portal"
+	if port80_on() then link = base .. "/" end
 	-- 页面显示给用户看的认证页地址：隐藏模式下是 http://<域名>/
 	local shown = link
 	if port80_on() then shown = base .. "/" end
@@ -470,9 +464,9 @@ o.rmempty = true
 o = s:option(DummyValue, "_brand_assets", translate("认证页图片（固定内置）"))
 o.rawhtml = true
 o.value = function()
-	local base = portal_asset_base()
 	local function im(src, style)
-		return '<img src="' .. attr(base .. src) .. '" alt="" style="' .. style
+		local url = "/wifiauth-img/" .. tostring(src):gsub("^/img/", "")
+		return '<img src="' .. attr(url) .. '" alt="" style="' .. style
 			.. ';object-fit:cover;vertical-align:middle;border:1px solid #e5e7eb;background:#f1f5f9">'
 	end
 	return '<div style="display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap">'

@@ -211,7 +211,28 @@ wf_uhttpd_index_restore() {
 #   用途：已认证设备访问 http://<域名或IP>/cgi-bin/portal（不带端口）或根路径 /（index_page）时由主 uhttpd 执行（nft 对已认证设备不再重定向 80）；
 #   未认证设备的 80 端口仍被 nft redirect 到 :portal_port，走认证页 uhttpd，不经过这个文件。
 #   安装包已带这个文件；这里兜底一次（sysupgrade 重置 /www 或被误删时自动补回）；不是本插件的同名文件不覆盖。
+# 站内图片同步：认证页 HTML 里图片一律用根路径 /wifiauth-img/...（不带端口号，页面和图片都走 80 端口）。
+#   未认证设备：80 端口被 nft redirect 到认证页 uhttpd（home=$WF_DIR/portal）→ 读 portal/wifiauth-img/...；
+#   已认证设备：走主 uhttpd（home=/www）→ 读 /www/wifiauth-img/...（认证成功页 / 认证页预览用）。
+#   两处各放一份内置 SVG（1~2KB）；先放临时文件再 mv，避免同步瞬间读到半个文件。
+wf_port80_assets_sync() {
+	local src="$WF_DIR/portal/img" d f n
+	[ -d "$src" ] || return 0
+	for d in "$WF_DIR/portal/wifiauth-img" /www/wifiauth-img; do
+		[ -d "$d" ] || mkdir -p "$d" 2>/dev/null || continue
+		for f in "$src"/*.svg; do
+			[ -f "$f" ] || continue
+			n="${f##*/}"
+			cp -f "$f" "$d/.$n.tmp" 2>/dev/null && mv -f "$d/.$n.tmp" "$d/$n" 2>/dev/null
+			chmod 0644 "$d/$n" 2>/dev/null
+		done
+	done
+	return 0
+}
+
 wf_port80_sync() {
+	# 不管是否隐藏端口都同步一份站内图片（非隐藏模式页面在 :portal_port 上也要读 portal/wifiauth-img/...）
+	wf_port80_assets_sync
 	if [ "$(wf_uci portal_port80)" != "1" ]; then
 		wf_uhttpd_index_restore
 		return 0

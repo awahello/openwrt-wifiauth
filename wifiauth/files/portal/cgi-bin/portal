@@ -44,12 +44,10 @@ intro="$(wf_uci page_intro)"
 contact="$(wf_uci page_contact)"
 # 头像 / LOGO / 背景图 / 轮播图已取消自定义：一律使用内置带版权与官网（© 2026 AWA · www.akkdiy.cn）的图片（见下方「外观」块）
 
-# 认证页的绝对地址（http://<portal_host 或 lan_ip>:<portal_port>）：
-#   「退出登录」必须用绝对地址 —— 认证通过后 DNS 劫持和 80 端口劫持都失效了，
-#   页面里写相对路径 /cgi-bin/portal?action=logout 会被浏览器解析成原网站（如 http://example.com/cgi-bin/...），
-#   请求直接打到真实网站，退不了认证。用绝对地址直连本插件 uhttpd（认证后已放行，能到）。
-#   portal_host：固定为 wifiauth.akkdiy.cn（WF_FIXED_PORTAL_HOST，后台只读不可改），未认证跳转 / 退出登录 / 跳转兜底页都用它；
+# 认证页对外地址（portal_url，用于未认证跳转 / 退出登录后回认证页）：
+#   portal_host：固定为 wifiauth.akkdiy.cn（WF_FIXED_PORTAL_HOST，后台只读不可改）；
 #   未认证设备的 DNS 被本插件私有 dnsmasq 劫持 → 域名解析到 lan_ip；已认证设备靠 wifiauth.sh 在主 dnsmasq 加的本地 A 记录解析。
+#   页面里的「继续上网 / 退出登录」用同页相对地址 ?action=go / ?action=logout（停在认证页本页即可用，地址栏不暴露路径）。
 portal_port="$(wf_uci portal_port)"; [ -n "$portal_port" ] || portal_port=18080
 case "$portal_port" in *[!0-9]*) portal_port=18080 ;; esac
 lan_iface_cfg="$(wf_uci lan_iface)"; [ -n "$lan_iface_cfg" ] || lan_iface_cfg=br-lan
@@ -60,15 +58,15 @@ portal_host="$WF_FIXED_PORTAL_HOST"
 if [ -z "$portal_host" ]; then
 	portal_host="wifiauth.akkdiy.cn"
 fi
-# portal_port80（uci，1 = 隐藏端口号和路径）：
+# portal_port80（uci，1 = 隐藏端口号和路径，默认 1）：
 #   认证页对外地址用 80 端口 + 根路径 → http://<域名或IP>/（地址栏既不显示 :18080，也不显示 /cgi-bin/portal）
 #   未认证设备：nft 把 80 端口 redirect 到 :portal_port（浏览器 URL 不变），认证页 uhttpd 的 -E /cgi-bin/portal 把 / 交给本 CGI；
 #   已认证设备：主 uhttpd 的 /www/cgi-bin/portal 转发脚本转给本 CGI（退出登录 / 认证页预览用）；
-#   页面里表单 action 用 /，站内图片 /img/... 改成绝对地址 http://<host>:<portal_port>/img/...（直接走认证页 uhttpd，地址栏不显示端口）。
-#   0（默认）：地址是 http://<host>:<portal_port>/cgi-bin/portal。
+#   页面里表单 action 用 /，站内图片改成根路径 /wifiauth-img/...（不带端口：未认证时 80 端口被 nft 转到认证页 uhttpd，
+#   已认证时由主 uhttpd 的 /www/wifiauth-img/... 提供；wf_port80_sync 会把图片同步到这两处）。
+#   0：不隐藏，地址是 http://<host>:<portal_port>/cgi-bin/portal。
 portal_port80="$(wf_uci portal_port80)"
 pub_host=""
-asset_base=""
 portal_base=""
 portal_path="/cgi-bin/portal"   # 认证页路径；portal_port80=1 时改成根路径 /
 case "$lan_ip" in
@@ -77,7 +75,6 @@ case "$lan_ip" in
 	*)
 		pub_host="$lan_ip"
 		[ -n "$portal_host" ] && pub_host="$portal_host"
-		asset_base="http://$pub_host:$portal_port"
 		if [ "$portal_port80" = "1" ]; then
 			portal_base="http://$pub_host"          # 80 端口 + 根路径：地址栏只显示 http://域名/
 			portal_path="/"
@@ -102,22 +99,24 @@ html_esc() {
 html_text() {
 	html_esc "$1" | awk '{printf "%s%s", (NR > 1 ? "<br>" : ""), $0}'
 }
-# 图片地址白名单：只允许 http(s):// 或站内 / 开头的路径；去掉引号括号空白，防 CSS/HTML 注入
+# 链接地址白名单：只允许 http(s)://、站内 / 开头的路径，或同页相对查询 ?action=...（继续上网 / 退出登录按钮用）；
+# 去掉引号括号空白，防 CSS/HTML 注入
 safe_url() {
 	case "$1" in
-		http://*|https://*|/*)
+		http://*|https://*|/*|\?*)
 			# 拒绝 //evil.com 这种协议相对地址（否则 Location: //evil.com 会跳到外站）
 			case "$1" in //*) printf ''; return 0 ;; esac
 			printf '%s' "$1" | awk '{gsub(/[ \t\r\n"<>()\\]/, ""); gsub("\047", ""); printf "%s", $0}' ;;
 		*) printf '' ;;
 	esac
 }
-# 站内图片地址（/img/...）：portal_port80=1 时补成认证页 uhttpd 的绝对地址（http://host:portal_port/img/...），
-# 否则保持相对路径 /img/...（页面本身就在 :portal_port 上）
+# 站内图片地址（/img/... → /wifiauth-img/...）：
+#   一律用根路径、不带端口号。未认证客户端 80 端口被 nft 转到认证页 uhttpd（home=portal）→ 读 portal/wifiauth-img/...；
+#   已认证设备走主 uhttpd（home=/www）→ 读 /www/wifiauth-img/...（wf_port80_sync 启动时自动同步两处）。
+#   非隐藏端口模式下页面在 :portal_port 上，/wifiauth-img/... 同样由认证页 uhttpd 提供。
 wf_asset() {
 	case "$1" in
-		/img/*)
-			if [ "$portal_port80" = "1" ] && [ -n "$asset_base" ]; then printf '%s%s' "$asset_base" "$1"; else printf '%s' "$1"; fi ;;
+		/img/*) printf '/wifiauth-img/%s' "${1#/img/}" ;;
 		*) printf '%s' "$1" ;;
 	esac
 }
@@ -151,11 +150,17 @@ wf_client_remaining() {
 	if [ -n "$mac" ]; then wf_auth_remaining "$mac" 2>/dev/null; else wf_auth_remaining_ip "$ip" 2>/dev/null; fi
 }
 
-# 原始请求 URL（带 query；404 走 error handler 进来时 QUERY_STRING 会丢）
+# 原始请求 URL（带 query；走认证页 uhttpd 的 -E error handler 进来时 QUERY_STRING 会丢，这里从 REQUEST_URI 的 ? 后面补回来）
 uri="${REQUEST_URI:-}"
+qs="$QUERY_STRING"
+if [ -z "$qs" ]; then
+	case "$uri" in
+		*\?*) qs="${uri#*\?}" ;;
+	esac
+fi
 
 # ---- 认证状态查询（action=status）：已认证页上的脚本定时问一下；管理员取消认证 / 到期 / 移出免认证后自动刷回认证页 ----
-case "$QUERY_STRING" in
+case "$qs" in
 	*action=status*)
 		if wf_client_authed; then st_body="1"; else st_body="0"; fi
 		printf 'Content-Type: text/plain; charset=utf-8\r\n'
@@ -165,7 +170,7 @@ case "$QUERY_STRING" in
 esac
 
 # ---- 退出登录：/cgi-bin/portal?action=logout ----
-case "$QUERY_STRING" in
+case "$qs" in
 	*action=logout*)
 		# 退出登录 / 取消认证：立刻从 nft 集合删掉（并清掉 authdb 记录）→ 必须重新认证才能上网
 		if [ -n "$mac" ]; then wf_del_auth "$mac"; wf_auth_forget "$mac"; else wf_del_auth_ip "$ip"; wf_auth_forget "ip:$ip"; fi
@@ -326,6 +331,8 @@ req_path="${uri%%\?*}"
 [ -n "$req_path" ] || req_path="/cgi-bin/portal"
 req_host="$(printf '%s' "${HTTP_HOST:-}" | tr 'A-Z' 'a-z' | tr -d ' \t\r\n')"
 req_host="${req_host%%:*}"
+# Host 只保留主机名合法字符（字母数字 . - : [ ]），防止把奇怪字符带进 302 Location / HTML（防注入）
+req_host="$(printf '%s' "$req_host" | tr -cd 'a-z0-9.-')"
 is_portal_req=0
 if [ "$req_path" = "/cgi-bin/portal" ]; then
 	is_portal_req=1
@@ -339,22 +346,32 @@ elif [ "$req_path" = "$portal_path" ]; then
 		esac
 	fi
 fi
-# 已认证设备用路由器 IP 等非认证页域名打开根路径 /（例如 http://<路由器IP>/ 进 LuCI 后台）：
-#   portal_port80=1 时主 uhttpd 的 index_page 指向本 CGI（让认证页域名根路径认证后仍停在认证页，不跳 LuCI），
-#   所以这里要把「非认证页域名的根路径」302 回 LuCI（/cgi-bin/luci/），后台访问不受影响；
-#   未认证设备走的是认证页 uhttpd（:portal_port），不会命中这个分支，照旧 302 到认证页。
+# 已认证设备访问根路径 / 但「不是认证页本身」：
+#   · 隐藏模式（portal_port80=1）：主 uhttpd 的 index_page 指向本 CGI（让认证页域名根路径认证后仍停在认证页，不跳 LuCI），
+#     所以认证页域名/回环的 / 是认证页（is_portal_req=1，不会进这里）；其它域名（如 http://<路由器IP>/ 进 LuCI 后台）→ 302 回 LuCI（/cgi-bin/luci/）
+#   · 非隐藏模式：认证页在 /cgi-bin/portal，认证页域名根路径 / → 302 回认证页；其它域名 → 302 回 LuCI
+#   未认证设备走的是认证页 uhttpd（:portal_port）或下面的未认证跳转分支，照旧 302 到认证页。
 if [ "$authed" = "1" ] && [ "$is_portal_req" != "1" ] && [ "$req_path" = "/" ] && [ -n "$req_host" ]; then
+	if [ "$req_host" = "$pub_host" ] && [ -n "$portal_url" ]; then
+		target="$portal_url"
+		title_t="WiFi 认证"
+		label_t="返回认证页"
+	else
+		target="http://$req_host/cgi-bin/luci/"
+		title_t="LuCI"
+		label_t="进入 LuCI 管理后台"
+	fi
 	printf 'Status: 302 Found\r\n'
-	printf 'Location: http://%s/cgi-bin/luci/\r\n' "$req_host"
+	printf 'Location: %s\r\n' "$target"
 	printf 'Cache-Control: no-store, no-cache\r\n'
 	printf 'Pragma: no-cache\r\n'
 	printf 'Content-Type: text/html; charset=utf-8\r\n\r\n'
-	printf '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=http://%s/cgi-bin/luci/"><title>LuCI</title></head><body><p><a href="http://%s/cgi-bin/luci/">进入 LuCI 管理后台</a></p></body></html>' "$req_host" "$req_host"
+	printf '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=%s"><title>%s</title></head><body><p><a href="%s">%s</a></p></body></html>' "$target" "$title_t" "$target" "$label_t"
 	exit 0
 fi
 
 if [ "$authed" != "1" ] && [ -n "$portal_url" ] && [ "$is_portal_req" != "1" ]; then
-	case "$QUERY_STRING" in
+	case "$qs" in
 		*action=logout*) ;;
 		*)
 			printf 'Status: 302 Found\r\n'
@@ -378,9 +395,9 @@ fi
 #   仍可能预解析或缓存过该网址 → 连到 <路由器IP>:443，证书不对，点了打不开，看着像「还没恢复网络」）。
 #   改成同源按钮后，认证前页面里根本不出现外部域名；点击时设备已经认证，本页 302 让浏览器按已认证网络重新解析域名 → 立即恢复上网。
 #   未认证（链接被转发 / 认证已过期）→ 302 回认证页；跳转目标经 safe_url 过滤（只允许 http/https/站内路径），防注入。
-go_href="$redir"
-[ -n "$portal_base" ] && go_href="${portal_base}/cgi-bin/portal?action=go"
-case "$QUERY_STRING" in
+# 相对地址 ?action=go：认证页在 http://<域名>/ 时就是 http://<域名>/?action=go（不暴露 /cgi-bin/portal）
+go_href="?action=go"
+case "$qs" in
 	*action=go*)
 		if [ "$authed" = "1" ]; then
 			redir_s="$(safe_url "$redir")"
@@ -430,9 +447,8 @@ if [ "$authed" = "1" ]; then
 	else
 		rem="$(wf_client_remaining | sed 's/[0-9][0-9]*ms$//')"
 		if [ -n "$rem" ]; then remtxt="有效期还剩 ${rem}"; else remtxt="长期有效"; fi
-		# 退出登录链接：优先绝对地址（认证后相对地址会被解析到原网站，打不到本认证页）；拿不到 lan_ip 时退回相对地址
-		logout_href="${portal_base}/cgi-bin/portal?action=logout"
-		[ -n "$portal_base" ] || logout_href="/cgi-bin/portal?action=logout"
+		# 退出登录链接：相对地址 ?action=logout（认证页始终停在 http://<域名>/ 或 /cgi-bin/portal 本页，相对地址可用，地址栏不暴露路径）
+		logout_href="?action=logout"
 		authed_html="<div class=\"authed\"><div class=\"ok\">✅ 已认证，可以上网了（${remtxt}）</div><a class=\"go\" href=\"${go_href_s}\">继续上网 →</a><div><a class=\"logout\" href=\"${logout_href}\">退出登录</a></div></div>"
 	fi
 fi

@@ -57,6 +57,11 @@ put wifiauth/files/portal/cgi-bin/portal          "$D/usr/share/wifiauth/portal/
 put wifiauth/files/portal/img/default-avatar.svg   "$D/usr/share/wifiauth/portal/img/default-avatar.svg"   0644
 put wifiauth/files/portal/img/default-bg.svg       "$D/usr/share/wifiauth/portal/img/default-bg.svg"       0644
 put wifiauth/files/portal/img/default-carousel.svg "$D/usr/share/wifiauth/portal/img/default-carousel.svg" 0644
+# 站内图片对外地址 /wifiauth-img/...（不带端口号）：认证页 uhttpd 读 portal/wifiauth-img，主 uhttpd 读 /www/wifiauth-img
+for _img in default-avatar.svg default-bg.svg default-carousel.svg; do
+	put "wifiauth/files/portal/img/$_img" "$D/usr/share/wifiauth/portal/wifiauth-img/$_img" 0644
+	put "wifiauth/files/portal/img/$_img" "$D/www/wifiauth-img/$_img" 0644
+done
 # 80 端口认证页入口（portal_port80=1 时主 uhttpd 的 /cgi-bin/portal → 认证页 CGI）
 put wifiauth/files/www-cgi-portal                 "$D/www/cgi-bin/portal"                             0755
 # 插件数据随路由器系统备份（sysupgrade）：配置 + 上传的认证页图片 + 自定义模板
