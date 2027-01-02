@@ -389,10 +389,18 @@ for _, n in ipairs(ifaces) do o:value(n) end
 if #ifaces == 0 then o:value("br-lan") end
 o.rmempty = false
 
--- 三层隧道接口（wg0 / tailscale0 …）：这类客户端没有 MAC，按 IP 认证
+-- 只对 LAN 接口生效（默认开）：只认证从 lan_iface（br-lan，含接在 LAN 上的 WiFi AP 客户端）进来的设备；
+-- WireGuard / Tailscale 等隧道接口完全不拦截、不劫持 DNS、不写 nft 规则 → 走 VPN 访问内网设备和路由器后台（LuCI）不受影响
+-- （rmempty=false：保存时始终显式写入 1/0，不会被 LuCI 当成默认值删掉）
+o = s:option(Flag, "lan_only", translate("只对 LAN 接口生效（不影响 WG / Tailscale 访问内网）"),
+	translate("勾选（默认）：wifiauth 只对 LAN 接口（上面的接口，默认 br-lan，含接在 LAN 上的 WiFi AP 客户端）的设备生效；WireGuard / Tailscale 等隧道接口不拦截、不劫持 DNS，走 VPN 访问内网设备、SSH 和路由器后台（LuCI）完全不受影响。取消勾选：把 wg* / tailscale* 隧道也纳入认证（按 IP 认证，见下面的「附加三层接口」）。"))
+o.default = "1"
+o.rmempty = false
+
+-- 三层隧道接口（wg0 / tailscale0 …）：只有关掉「只对 LAN 接口生效」后才起作用；这类客户端没有 MAC，按 IP 认证
 -- 留空 = 自动检测（有 IPv4 的 wg* / tailscale*，不选默认路由网卡）；none = 不处理任何隧道
-o = s:option(Value, "lan_extra", translate("附加三层接口（WG / Tailscale 隧道）"),
-	translate("留空 = 自动（有 IPv4 的 wg* / tailscale*；wg 当 WAN 用时不会选它）；填接口名（空格分隔，如 wg0）只处理这些；填 none = 不处理隧道。不填的后果：走隧道连到路由器的客户端（如 WireGuard 对端）绕过认证，直接看到 OpenWrt 登录页。"))
+o = s:option(Value, "lan_extra", translate("附加三层接口（WG / Tailscale 隧道，仅关闭「只对 LAN 接口生效」时有效）"),
+	translate("仅当取消勾选上面的「只对 LAN 接口生效」时才生效。留空 = 自动（有 IPv4 的 wg* / tailscale*；wg 当 WAN 用时不会选它）；填接口名（空格分隔，如 wg0）只处理这些；填 none = 不处理隧道。"))
 o.rmempty = true
 
 o = s:option(Value, "portal_port", translate("认证页端口"))

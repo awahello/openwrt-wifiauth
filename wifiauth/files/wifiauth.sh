@@ -7,8 +7,10 @@
 #
 #   设计原则（用户要求：不能影响 OpenWrt 别的功能和网络）：
 #     1. 只建自己的 nftables 表 `inet wifiauth`，绝不改 fw4 的表/规则；
-#     2. 只匹配 iifname = lan_iface（默认 br-lan）+ 附加的三层接口（lan_extra，如 wg0 / tailscale0），
-#        别的接口/VLAN 一点不碰；三层接口没有 MAC，自动按 ip saddr 用 auth_ip 集合匹配；
+#     2. 默认「只对 LAN 接口生效」（lan_only=1）：nft 规则只匹配 iifname = lan_iface（默认 br-lan，含接在 LAN 上的
+#        WiFi AP 客户端）；WireGuard / Tailscale 等隧道接口一条规则都不写、不拦截、不劫持 DNS → 走 VPN 访问内网设备 /
+#        路由器后台（LuCI）完全不受影响。只有把 lan_only 设为 0 时才把附加三层接口（lan_extra，如 wg0 / tailscale0）
+#        纳入认证（这些接口没有 MAC，按 ip saddr 用 auth_ip 集合匹配）；别的接口/VLAN 一点不碰；
 #     3. 已认证（MAC 在 auth / 三层 IP 在 auth_ip）或免认证 MAC（bypass 集合）用 `return`
 #        把包还给 fw4 原规则（不 accept，免得绕过 fw4）；其余**一律**只能看认证页、不能用网；
 #     4. stop 把 nft 表、dnsmasq/uhttpd 实例、临时文件全清 → 网络立刻恢复原样；
@@ -263,15 +265,23 @@ EOF
 #   为什么需要：客户端如果自己走 VPN 隧道连到路由器（例如管理用的 wg0），包是从 wg0 进来的，
 #   不是 br-lan —— 只匹配 br-lan 的话这些包会直接进 LuCI / 主 dnsmasq，开了认证看到的反而是
 #   OpenWrt 登录页（如 192.168.1.1）而不是认证页。
-#   uci wifiauth.main.lan_extra：
+#   ⚠ 默认「只对 LAN 接口生效」（uci lan_only，只有明确写 0 才关闭）：
+#     隧道接口（wg0 / tailscale0 …）不进 extra → nft 不给它们写任何规则、不劫持 DNS、不拦 443 →
+#     走 VPN 访问内网设备 / 路由器后台（LuCI）完全不受影响；认证页 CGI 也把「源 IP 不在 LAN 网段」的客户端当无需认证处理。
+#   lan_only=0 时才会用到 uci wifiauth.main.lan_extra（把隧道接口也纳入认证）：
 #     · 写了接口名（空格分隔，如 "wg0 tailscale0"）→ 就用这些
 #     · 写了 "none" → 不处理任何隧道（只认证 lan_iface 二层接口）
 #     · 没写（空）→ 自动：/sys/class/net 里的 wg* / tailscale*，且
 #         - 不是 lan_iface（$1）
 #         - 不是默认路由所在网卡（wg 被拿来当 WAN 的情况，绝对不能劫持）
 #         - 有 IPv4 地址
+# 是否只对 LAN 接口生效（默认是：uci lan_only 没写或为 1 → 是；只有明确写 0 才把隧道接口纳入认证）
+wf_lan_only() {
+	[ "$(wf_uci lan_only)" != "0" ]
+}
 wf_extra_ifaces() {
 	local lanif="$1" v x def
+	wf_lan_only && return 0
 	v="$(wf_uci lan_extra)"
 	if [ "$v" = "none" ]; then return 0; fi
 	if [ -n "$v" ]; then printf '%s\n' "$v"; return 0; fi
@@ -417,6 +427,8 @@ wf_totp_verify() {
 #   lan_iface（二层，有 MAC）：按 ether saddr 查 auth / bypass 集合（免认证以 MAC 为准）
 #   extra 里的三层接口（wg0 / tailscale0，没有 MAC）：按 ip saddr 查 auth_ip 集合（只处理 IPv4；
 #     三层客户端没有 MAC 没法免认证，只能认证后按 IP 放行）
+#   ⚠ 默认 lan_only=1 → extra 为空：只生成 lan_iface（br-lan）的规则，wg0 等隧道接口一条规则都不写
+#     （WG 客户端访问内网 / 路由器后台 / DNS 全部走 OpenWrt 原规则，不受 wifiauth 影响）
 wf_gen_nft() {
 	local iface="$1" dns_port="$2" portal_port="$3" tmo="$4" extra="$5" lan_ip="$6"
 	local auth_set ip_auth_set x pre_l3 fwd_l3 early_l3
@@ -858,6 +870,7 @@ wf_start() {
 	dns_port="$(wf_uci dns_port)";      [ -n "$dns_port" ] || dns_port=15353
 	tmo="$(wf_uci session_timeout)";    [ -n "$tmo" ] || tmo=3600
 	# 附加的三层接口（wg0 / tailscale0 …），空格分隔成一行
+	# 默认 lan_only=1（只对 LAN 接口生效）→ wf_extra_ifaces 直接返回空，隧道接口不写任何 nft 规则（不影响 WG 访问内网）
 	extra="$(wf_extra_ifaces "$iface" | tr '\n' ' ' | sed 's/^ *//; s/ *$//')"
 
 	mkdir -p "$WF_TMP"
@@ -927,7 +940,7 @@ EOF
 
 	echo "$lan_ip $iface $portal_port $dns_port $tmo" > "$WF_TMP/state"
 	[ -n "$extra" ] && echo "extra_ifaces=$extra" >> "$WF_TMP/state"
-	wf_log "started iface=$iface ip=$lan_ip portal=$portal_port dns=$dns_port ttl=$tmo extra=[$extra]"
+	wf_log "started iface=$iface ip=$lan_ip portal=$portal_port dns=$dns_port ttl=$tmo extra=[$extra] lan_only=$(wf_lan_only && echo 1 || echo 0)"
 	echo "wifiauth: started (iface=$iface ip=$lan_ip portal=$portal_port dns=$dns_port ttl=$tmo${extra:+ extra=[$extra]})"
 	return 0
 }

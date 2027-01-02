@@ -21,7 +21,7 @@ uninstall-on-router.sh  ← 卸干净
 |---|---|
 | 认证服务 | `wifiauth` 服务（`/etc/init.d/wifiauth`） |
 | 未认证只弹认证页、不能用网 | nft 劫持 DNS(53) + HTTP(80) → 本地认证页（系统联网检测直接返回认证页 → 自动弹窗）；HTTPS(443) 直接 RST；其余转发全 drop |
-| 放行条件 | 只有 **已认证设备**（MAC 在 `auth` 集合，或三层隧道 IP 在 `auth_ip` 集合）和 **免认证 MAC**（`bypass_mac` → nft `bypass` 集合）能上网 |
+| 放行条件 | **只对 LAN 接口生效**（`lan_only=1`，默认）：只有 **已认证设备**（MAC 在 `auth` 集合；关闭「只对 LAN 接口生效」时三层隧道 IP 在 `auth_ip` 集合）和 **免认证 MAC**（`bypass_mac` → nft `bypass` 集合）能上网；WireGuard / Tailscale 等隧道接口默认完全不拦截 |
 | 密码认证 | `auth_methods` 里的 `password`（一个共享密码）；**开启插件必须启用它**，默认密码 `admin` |
 | 必须启用密码认证（防锁死） | 开启插件（`enabled=1`）必须启用「密码认证（固定密码）」`password`（默认密码 `admin`），否则不允许开启：LuCI 保存时强制关闭「启用」并提示，`wifiauth.sh` 启动时拒绝启动（避免只开 TOTP / 卡密等导致全部认证方式失效、无法登录后台） |
 | 用户认证 | `auth_methods` 里的 `userpass`（账号 + 密码）；**默认认证有效期 24 小时**（`userpass_timeout`，默认 86400 秒，0 = 永久） |
@@ -56,10 +56,10 @@ uninstall-on-router.sh  ← 卸干净
 到期后 nft 集合元素自动过期消失 → 又回到未认证
 ```
 
-**三层（L3）隧道客户端**（WireGuard / Tailscale 对端，`lan_extra` 里的接口，如 `wg0`）没有 MAC：
-同一个流程，但按 **源 IP** 匹配 `auth_ip` 集合；认证页认证成功后写 `nft add element inet wifiauth auth_ip { IP timeout 3600s }`。
-（不处理这些接口的话，走隧道连到路由器的客户端会绕过认证，直接看到 `192.168.1.1` 的 LuCI 登录页，而不是认证页。
-免认证只认 MAC，隧道客户端不能免认证，只能认证或走 `auth_ip`。）
+**三层（L3）隧道客户端**（WireGuard / Tailscale 对端，走 `wg0` / `tailscale0` 进来的设备，没有 MAC）：
+默认 **只对 LAN 接口生效**（`lan_only=1`）：隧道接口一条 nft 规则都不写、不劫持 DNS，走 VPN 访问内网设备、SSH、路由器后台（LuCI）完全不受影响；
+认证页也把「源 IP 不在 LAN 接口网段」的客户端当无需认证（打开 `http://<路由器IP>/` 直接 302 到 `/cgi-bin/luci/`）。
+只有把 `lan_only` 设为 `0` 才会把 `lan_extra` 里的隧道接口纳入认证：按 **源 IP** 匹配 `auth_ip` 集合（认证成功后写 `nft add element inet wifiauth auth_ip { IP timeout 3600s }`），免认证只认 MAC，隧道客户端不能免认证。
 
 **nft 表 `inet wifiauth` 的三条链**（只做自己的事，其余包一律 `return`）：
 
@@ -75,7 +75,7 @@ uninstall-on-router.sh  ← 卸干净
 ## 3. 为什么「不影响 OpenWrt 别的功能和网络」
 
 1. **只建自己的 nft 表 `inet wifiauth`**，绝不改 `inet fw4` 的表/规则；fw4 reload 也不会动它。
-2. 所有规则都带 `iifname "<lan_iface>"`（默认 `br-lan`）或 `iifname "<lan_extra 里的接口>"`（默认只有 wg* / tailscale* 这类有 IPv4 的隧道，且不会选默认路由所在网卡）→ 只影响从 LAN 口 / 配置的隧道进来的包，WAN、其它 VLAN、其它接口一点不碰。
+2. 默认只对 LAN 接口生效（`lan_only=1`）：所有规则都带 `iifname "<lan_iface>"`（默认 `br-lan`，含接在 LAN 上的 WiFi AP 客户端）→ 只影响从 LAN 口进来的包；WAN、WireGuard / Tailscale 等隧道接口、其它 VLAN、其它接口一点不碰。只有 `lan_only=0` 时才会给 `lan_extra` 里的隧道接口（默认只有 wg* / tailscale* 这类有 IPv4 的隧道，且不会选默认路由所在网卡）加规则。
 3. 已认证 / 白名单设备用 **`return`**（不是 accept）→ 包继续走 fw4 原本的规则，**不会绕过防火墙**。
 4. 认证页是**单独的 uhttpd 实例**（`:18080`），不碰 LuCI 的 uhttpd（80/443）；劫持 DNS 是**单独的 dnsmasq 实例**（`lan_ip:15353`）。主 dnsmasq 只在设置了认证页域名 `portal_host` 时加一条本地 A 记录 `address=/<域名>/<lan_ip>`（`dhcp.@dnsmasq[0].address`，记在 `portal_dns_entry`，仅改动时 reload 一次约 1 秒；清空域名/卸载会删掉）。开了 `portal_port80=1` 时只在主 uhttpd 的 `/www/cgi-bin/portal` 放一个 5 行转发脚本（→ 认证页 CGI），给**已认证设备**从 80 端口打开认证页 / 退出登录用；未认证设备的 80 端口仍由 nft 重定向到 `:portal_port`，不改 LuCI 的监听端口。
 5. 不修改 `/etc/config/network`、`/etc/config/firewall`；`/etc/config/dhcp` 只多一条上面说的认证页域名解析记录（没设 `portal_host` 就完全不碰）。
@@ -117,8 +117,9 @@ opkg install wifiauth_*.ipk luci-app-wifiauth_*.ipk
 | 项 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | 0 | 总开关；**开启（1）必须同时启用 `auth_methods` 里的 `password`（密码认证·固定密码）**，否则不允许开启：LuCI 保存时强制改回 0 并提示，`wifiauth.sh start` 拒绝启动 |
-| `lan_iface` | br-lan | 只对这个接口进来的客户端生效 |
-| `lan_extra` | （空=自动） | 附加的三层接口（WireGuard / Tailscale 这类没有 MAC 的隧道，空格分隔如 `wg0 tailscale0`）。这些接口进来的客户端按 **IP** 认证（`auth_ip` 集合）。空 = 自动检测有 IPv4 的 `wg*` / `tailscale*`（不会选默认路由所在网卡）；`none` = 不处理任何隧道 |
+| `lan_iface` | br-lan | 只对这个接口进来的客户端生效（含接在 LAN 上的 WiFi AP 客户端） |
+| `lan_only` | 1 | **只对 LAN 接口生效**（默认开）：`1` = 只认证从 `lan_iface`（br-lan）进来的设备；WireGuard / Tailscale 等隧道接口完全不拦截、不劫持 DNS、不写 nft 规则 → 走 VPN 访问内网设备、SSH、路由器后台（LuCI）完全不受影响。`0` = 把 `lan_extra` 里的隧道接口也纳入认证（按 IP 认证） |
+| `lan_extra` | （空=自动） | 附加的三层接口（仅 `lan_only=0` 时生效；WireGuard / Tailscale 这类没有 MAC 的隧道，空格分隔如 `wg0 tailscale0`）。这些接口进来的客户端按 **IP** 认证（`auth_ip` 集合）。空 = 自动检测有 IPv4 的 `wg*` / `tailscale*`（不会选默认路由所在网卡）；`none` = 不处理任何隧道 |
 | `portal_port` | 18080 | 认证页端口（单独 uhttpd 实例；被占用了 start 会报错） |
 | `portal_host` | `wifiauth.akkdiy.cn` | 认证页域名（**固定，后台只读不可改**；运行时只认 `WF_FIXED_PORTAL_HOST`，手动改 uci 也不生效）。未认证 302 / 退出登录 / 认证页预览都用 `http://wifiauth.akkdiy.cn:<portal_port>`（地址栏显示域名不显示 IP）；服务启动时自动在主 dnsmasq 加本地 A 记录 `wifiauth.akkdiy.cn → <lan_ip>`（写进 `dhcp.@dnsmasq[0].address`，已认证设备也能解析），卸载时删掉 |
 | `portal_dns_entry` | （自动） | 内部状态：本插件在主 dnsmasq 里加的那条解析记录（如 `/wifiauth.akkdiy.cn/192.168.1.1`），用于换域名 / 清空 / 卸载时精确删除；不用手改 |
@@ -169,10 +170,11 @@ netstat -lntup | grep -E '18080|15353'   # 两个独立实例在听
 ## 7. 已知限制
 
 - 只支持 **fw4（nftables）** 的 OpenWrt（22.03+）。21.02 及更早是 iptables，不适用。
-- 按 **接口**（br-lan + `lan_extra` 里的三层隧道）生效，不是按 SSID。多 SSID 要按 SSID 认证，需要把 SSID 分到不同网桥/VLAN 再改 `lan_iface`。
-- 三层隧道客户端（WireGuard / Tailscale）没有 MAC，**按 IP 认证**（`auth_ip` 集合，同一个 IP 下的所有设备共用一次认证）；IP 由隧道对端分配（如 WireGuard 的 AllowedIPs）。
+- 按 **接口**（`lan_iface`，默认 br-lan，含接在 LAN 上的 WiFi AP 客户端）生效，不是按 SSID。多 SSID 要按 SSID 认证，需要把 SSID 分到不同网桥/VLAN 再改 `lan_iface`。
+- **只对 LAN 接口生效（默认）**：WireGuard / Tailscale 等隧道接口不拦截、不劫持 DNS → 走 VPN 访问内网设备、SSH、路由器后台不受影响；隧道客户端打开认证页显示「不在 WiFi 认证范围内」。需要把隧道也纳入认证时，在 LuCI 取消勾选「只对 LAN 接口生效」（`lan_only=0`）。
+- 三层隧道客户端（仅 `lan_only=0` 时）没有 MAC，**按 IP 认证**（`auth_ip` 集合，同一个 IP 下的所有设备共用一次认证）；IP 由隧道对端分配（如 WireGuard 的 AllowedIPs）。
 - 不做微信连 WiFi / 短信认证（要外部认证服务器）；只保留本地认证。
-- 免认证只认 MAC（`bypass_mac`），没有免认证 IP / 域名白名单；三层隧道客户端只能认证。
+- 免认证只认 MAC（`bypass_mac`），没有免认证 IP / 域名白名单；`lan_only=0` 时三层隧道客户端只能认证。
 - 认证状态存在 nft 集合里，**路由器重启后清空**（要重新认证）。
 - 未认证客户端 IPv6 也会被 drop（`iifname` + `drop` 不分 v4/v6）。
 - 认证页域名（`portal_host`）：地址固定用 `http://wifiauth.akkdiy.cn/`（`portal_port80=1`，默认；不带端口、不带 `/cgi-bin/portal`）；仅当手动关掉隐藏端口时才回到 `http://wifiauth.akkdiy.cn:<portal_port>/cgi-bin/portal`。
@@ -234,7 +236,7 @@ LuCI → 服务 → WiFi 认证。只有本地认证一种模式，页面区块�
 
 | 区块 | 选项 |
 |---|---|
-| 基本设置 | enabled、lan_iface（自动列网卡）、lan_extra（附加三层接口）、portal_port、**portal_host（认证页域名，固定 wifiauth.akkdiy.cn，只读不可改）**、**portal_port80（隐藏端口号，用 80 端口访问认证页）**、dns_port、session_timeout |
+| 基本设置 | enabled、lan_iface（自动列网卡）、**lan_only（只对 LAN 接口生效，默认开）**、lan_extra（附加三层接口，仅关闭 lan_only 时有效）、portal_port、**portal_host（认证页域名，固定 wifiauth.akkdiy.cn，只读不可改）**、**portal_port80（隐藏端口号，用 80 端口访问认证页）**、dns_port、session_timeout |
 | 认证页外观 | 认证页预览链接、page_title、page_contact（提示 `www.akkdiy.cn`）、page_intro、**认证页图片（固定内置：带版权与官网水印的头像 / 轮播图 / 背景图，只读预览，已取消自定义上传）**、**redirect_url（认证成功后跳转至，固定 https://www.akkdiy.cn，只读不可改）** |
 | 认证方式 | auth_methods（多选：密码 / 用户 / 动态验证码 / 试用 / 上网码；**开启插件必须启用「密码认证（固定密码）」，否则保存时强制关闭「启用」并提示**）+ 各方式参数（密码，默认 `admin`、users、**userpass_timeout（用户认证有效期，默认 86400 = 24 小时）**、trial_timeout/trial_once、vouchers）+ **动态验证码（TOTP）**：显示当前密钥与 `otpauth://` 链接、totp_issuer、勾选重新生成密钥 |
 | 已认证设备 | 已认证设备表（IP / MAC / 主机名 / 认证方式 / 用户 / 剩余有效期，含三层 IP 客户端）+「取消认证」「设置过期（分钟）」+ ios_mac_inherit 开关 |

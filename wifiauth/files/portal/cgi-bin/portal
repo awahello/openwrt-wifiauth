@@ -31,6 +31,22 @@ WF_TMP="${WF_TMP:-/tmp/wifiauth}"
 
 ip="${REMOTE_ADDR:-}"
 mac="$(wf_mac_by_ip "$ip" 2>/dev/null)"
+# 是否只对 LAN 接口生效（默认是；uci lan_only 明确写 0 才关闭）——与 wifiauth.sh 的 wf_lan_only 一致
+lan_only="$(wf_uci lan_only)"
+[ "$lan_only" = "0" ] || lan_only=1
+# 客户端 IP 是否属于 LAN 接口（lan_iface，默认 br-lan）：
+#   ip route get <IP> 第一行显示 "dev br-lan" → LAN 设备；显示 "dev wg0" / "dev lo" 等 → 不是 LAN 设备（隧道三层客户端 / 本机）
+wf_ip_via_lan() {
+	local cip="$1" iface
+	[ -n "$cip" ] || return 1
+	iface="$(wf_uci lan_iface)"; [ -n "$iface" ] || iface=br-lan
+	ip route get "$cip" 2>/dev/null | head -n1 | grep -q " dev $iface "
+}
+# 只对 LAN 接口生效（lan_only=1，默认）：源 IP 不在 LAN 接口网段的客户端（走 wg0 / tailscale0 等隧道从三层进来的）
+# 不归 wifiauth 管 → 认证页不把它当未认证设备（不 302 到认证页、不显示退出登录），
+# 打开 http://<路由器IP>/ 自动 302 到 /cgi-bin/luci/ 进后台，内网设备访问完全不受影响（nft 里也没有这些接口的规则）。
+unmanaged=0
+if [ "$lan_only" = "1" ] && ! wf_ip_via_lan "$ip"; then unmanaged=1; fi
 # 客户端身份：有 MAC（br-lan 二层设备）→ 用 MAC；没有 MAC（wg0 / tailscale0 这类三层隧道客户端）→ 用 ip:<IP>
 ckey="$mac"
 [ -n "$ckey" ] || ckey="ip:$ip"
@@ -127,8 +143,11 @@ urldecode() {
 # ---- 客户端放行 / 检查（二层按 MAC，三层按 IP）----
 # 有 MAC：br-lan 进来的设备 → 写 auth 集合（ether_addr）
 # 没 MAC：wg0 / tailscale0 这类三层隧道进来的设备 → 写 auth_ip 集合（ipv4_addr）
+# 只对 LAN 接口生效（lan_only=1，默认）：不在 LAN 接口网段的客户端（隧道三层客户端）→ unmanaged，视为无需认证
+wf_client_unmanaged() { [ "$unmanaged" = "1" ]; }
 wf_client_authed() {
 	# 免认证 MAC 等同已认证（页面显示已放行 / 继续上网可用 / 状态查询返回 1）
+	if [ "$unmanaged" = "1" ]; then return 0; fi
 	if [ -n "$mac" ]; then wf_is_auth "$mac" || wf_is_bypass "$mac"; else [ -n "$ip" ] && wf_is_auth_ip "$ip"; fi
 }
 wf_client_bypass() {
@@ -440,7 +459,11 @@ if [ "$authed" = "1" ]; then
 	# 继续上网按钮：走同源 action=go，由本 CGI 302 到 redirect_url（避免认证前 DNS 劫持缓存导致点开打不开，见上面 action=go 说明）
 	go_href_s="$(safe_url "$go_href")"
 	[ -n "$go_href_s" ] || go_href_s="#"
-	if wf_client_bypass; then
+	if wf_client_unmanaged; then
+		# 不在 LAN 接口网段的客户端（隧道三层客户端）：wifiauth 只对 LAN 接口生效，不归它管（没有退出登录按钮）
+		remtxt="无需认证"
+		authed_html="<div class=\"authed\"><div class=\"ok\">✅ 当前设备不在 WiFi 认证范围内（仅对 LAN 接口设备生效）</div><a class=\"go\" href=\"${go_href_s}\">继续上网 →</a></div>"
+	elif wf_client_bypass; then
 		# 免认证设备：不需要认证、本来就能上网，页面显示「免认证设备」（没有退出登录按钮）
 		remtxt="免认证设备"
 		authed_html="<div class=\"authed\"><div class=\"ok\">✅ 免认证设备，可以上网了</div><a class=\"go\" href=\"${go_href_s}\">继续上网 →</a></div>"
